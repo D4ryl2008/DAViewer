@@ -66,11 +66,14 @@ class DeviantArtAPI {
             throw URLError(.userAuthenticationRequired)
         }
 
-        let url = URL(string: "\(baseURL)/collections/fave/\(deviationId)")!
+        let url = URL(string: "\(baseURL)/collections/fave")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+
+        let encodedId = deviationId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? deviationId
+        request.httpBody = "deviationid=\(encodedId)".data(using: .utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
