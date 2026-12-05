@@ -16,6 +16,11 @@ struct DeviationListResponse: Codable {
     }
 }
 
+struct DeviationPrice: Codable, Hashable {
+    let amount: Double?
+    let currency: String?
+}
+
 struct Deviation: Codable, Identifiable, Hashable {
     let deviationid: String
     let title: String?
@@ -25,6 +30,9 @@ struct Deviation: Codable, Identifiable, Hashable {
     let category: String?
     let is_mature: Bool?
     let is_favourited: Bool?
+    let is_purchasable: Bool?
+    let is_locked: Bool?
+    let price: DeviationPrice?
     let author: DAUser?
     let content: DeviationMedia?
     let preview: DeviationMedia?
@@ -32,6 +40,29 @@ struct Deviation: Codable, Identifiable, Hashable {
     let videos: [DeviationVideo]?
 
     var id: String { deviationid }
+
+    var isPaidOrLocked: Bool {
+        if is_locked == true || is_purchasable == true {
+            return true
+        }
+        if let amount = price?.amount, amount > 0 {
+            return true
+        }
+        let lowerTitle = (title ?? "").lowercased()
+        let lowerURL = (url ?? "").lowercased()
+        if lowerTitle.contains("paid") || lowerTitle.contains("exclusive") || lowerURL.contains("/tier/") {
+            return true
+        }
+        return false
+    }
+
+    var lockBadgeText: String {
+        if let amount = price?.amount, amount > 0 {
+            let cur = price?.currency ?? "$"
+            return "PAID (\(cur)\(String(format: "%.2f", amount)))"
+        }
+        return "PAID"
+    }
 
     var plainDescription: String {
         let raw = (description?.isEmpty == false ? description : excerpt) ?? ""
