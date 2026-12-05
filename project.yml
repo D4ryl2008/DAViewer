@@ -1,4 +1,4 @@
- name: DAViewer
+name: DAViewer
 options:
   bundleIdPrefix: com.custom
   deploymentTarget:
