@@ -228,7 +228,30 @@ final class ImageCache {
     static let shared = NSCache<NSString, UIImage>()
 }
 
-// Reusable feed post card with padlock badge for paid posts, clickable creator name, and full descriptions
+// Padlock pill overlaid on paid/tier deviations
+struct PaidPadlockBadge: View {
+    let text: String
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "lock.fill")
+                .font(compact ? .caption2.bold() : .caption.bold())
+            if !compact {
+                Text(text)
+                    .font(.caption2.bold())
+            }
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, compact ? 6 : 8)
+        .padding(.vertical, compact ? 5 : 5)
+        .background(Color.orange.opacity(0.92))
+        .clipShape(Capsule())
+        .shadow(radius: 2)
+    }
+}
+
+// Reusable feed post card with padlock badge on image, clickable creator name, and full descriptions
 struct DeviationCardView: View {
     let item: Deviation
     let isFaved: Bool
@@ -266,16 +289,6 @@ struct DeviationCardView: View {
                 } else {
                     Text("Unknown")
                         .font(.subheadline.bold())
-                }
-
-                if item.isPaidOrLocked {
-                    Label(item.lockBadgeText, systemImage: "lock.fill")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.25))
-                        .foregroundColor(.orange)
-                        .cornerRadius(4)
                 }
 
                 if item.isVideo {
@@ -325,18 +338,13 @@ struct DeviationCardView: View {
                 .frame(maxWidth: .infinity)
 
                 if item.isPaidOrLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.caption.bold())
-                        .foregroundColor(.white)
-                        .padding(7)
-                        .background(Color.black.opacity(0.75))
-                        .clipShape(Circle())
-                        .padding(8)
+                    PaidPadlockBadge(text: item.lockBadgeText, compact: false)
+                        .padding(10)
                 }
             }
 
             if item.isPaidOrLocked {
-                Text("Paid / tier-locked deviation — full preview may be restricted on DeviantArt.")
+                Text("Paid / tier-locked deviation — full preview may be restricted.")
                     .font(.caption2)
                     .foregroundColor(.orange)
                     .padding(.horizontal, 12)
@@ -518,13 +526,8 @@ struct FavouritesView: View {
                             .aspectRatio(1, contentMode: .fit)
 
                             if item.isPaidOrLocked {
-                                Image(systemName: "lock.fill")
-                                    .font(.caption2.bold())
-                                    .foregroundColor(.white)
+                                PaidPadlockBadge(text: item.lockBadgeText, compact: true)
                                     .padding(5)
-                                    .background(Color.black.opacity(0.75))
-                                    .clipShape(Circle())
-                                    .padding(4)
                             }
                         }
                         .onTapGesture {
@@ -770,13 +773,8 @@ struct UserGalleryView: View {
                         .aspectRatio(1, contentMode: .fit)
 
                         if item.isPaidOrLocked {
-                            Image(systemName: "lock.fill")
-                                .font(.caption2.bold())
-                                .foregroundColor(.white)
+                            PaidPadlockBadge(text: item.lockBadgeText, compact: true)
                                 .padding(5)
-                                .background(Color.black.opacity(0.75))
-                                .clipShape(Circle())
-                                .padding(4)
                         }
                     }
                     .onTapGesture {
