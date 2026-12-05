@@ -501,14 +501,16 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Favourites Tab (3 Wide + Shuffle + Similar Feed on Open)
+// MARK: - Favourites Tab (3 Wide + Deep Shuffle + Chronological Restore + Similar Feed on Open)
 struct FavouritesView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var favourites: [Deviation] = []
+    @State private var chronologicalFavourites: [Deviation] = []
     @State private var favedIDs: Set<String> = []
     @State private var nextOffset: Int = 0
     @State private var hasMore = true
     @State private var isLoading = false
+    @State private var isShuffled = false
     @State private var similarLaunch: SimilarFeedLaunch?
     @State private var errorText: String?
 
@@ -552,7 +554,7 @@ struct FavouritesView: View {
                             similarLaunch = SimilarFeedLaunch(seedDeviation: item)
                         }
                         .onAppear {
-                            if item == favourites.last && hasMore && !isLoading {
+                            if !isShuffled && item == chronologicalFavourites.last && hasMore && !isLoading {
                                 Task { await loadMore() }
                             }
                         }
@@ -561,11 +563,15 @@ struct FavouritesView: View {
             }
             .navigationTitle("Favourites")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: {
-                        withAnimation(.spring()) {
-                            favourites.shuffle()
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if isShuffled {
+                        Button(action: restoreChronologicalOrder) {
+                            Label("Chronological", systemImage: "clock.arrow.circlepath")
                         }
+                    }
+
+                    Button(action: {
+                        Task { await shuffleAcrossHistory() }
                     }) {
                         Label("Shuffle", systemImage: "shuffle")
                     }
@@ -573,7 +579,7 @@ struct FavouritesView: View {
             }
             .refreshable { await refresh() }
             .task {
-                if favourites.isEmpty { await refresh() }
+                if chronologicalFavourites.isEmpty { await refresh() }
             }
             .sheet(item: $similarLaunch) { launch in
                 SimilarFeedView(
@@ -584,12 +590,40 @@ struct FavouritesView: View {
         }
     }
 
+    private func restoreChronologicalOrder() {
+        isShuffled = false
+        withAnimation(.easeInOut(duration: 0.25)) {
+            favourites = chronologicalFavourites
+        }
+    }
+
+    private func shuffleAcrossHistory() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        // Fetch several deeper pages so older favourites (including year-old ones) enter the shuffle pool
+        var extraPages = 0
+        while hasMore && extraPages < 8 {
+            let loadedCount = await appendNextPage()
+            extraPages += 1
+            if loadedCount == 0 { break }
+        }
+
+        isShuffled = true
+        withAnimation(.spring()) {
+            favourites = chronologicalFavourites.shuffled()
+        }
+    }
+
     private func refresh() async {
         isLoading = true
         errorText = nil
+        isShuffled = false
         defer { isLoading = false }
         do {
             let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: 0)
+            chronologicalFavourites = res.safeResults
             favourites = res.safeResults
             nextOffset = res.next_offset ?? 24
             hasMore = res.has_more ?? false
@@ -601,17 +635,29 @@ struct FavouritesView: View {
         }
     }
 
+    @discardableResult
+    private func appendNextPage() async -> Int {
+        do {
+            let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: nextOffset)
+            let existingIDs = Set(chronologicalFavourites.map { $0.deviationid })
+            let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
+            chronologicalFavourites.append(contentsOf: newItems)
+            if !isShuffled {
+                favourites = chronologicalFavourites
+            }
+            nextOffset = res.next_offset ?? (nextOffset + 24)
+            hasMore = res.has_more ?? false
+            return newItems.count
+        } catch {
+            hasMore = false
+            return 0
+        }
+    }
+
     private func loadMore() async {
         isLoading = true
         defer { isLoading = false }
-        do {
-            let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: nextOffset)
-            let existingIDs = Set(favourites.map { $0.deviationid })
-            let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
-            favourites.append(contentsOf: newItems)
-            nextOffset = res.next_offset ?? (nextOffset + 24)
-            hasMore = res.has_more ?? false
-        } catch {}
+        _ = await appendNextPage()
     }
 }
 
