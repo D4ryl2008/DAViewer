@@ -7,9 +7,13 @@ struct TokenResponse: Codable {
 }
 
 struct DeviationListResponse: Codable {
-    let results: [Deviation]
+    let results: [Deviation]?
     let has_more: Bool?
     let next_offset: Int?
+
+    var safeResults: [Deviation] {
+        results ?? []
+    }
 }
 
 struct Deviation: Codable, Identifiable, Hashable {
@@ -26,7 +30,7 @@ struct Deviation: Codable, Identifiable, Hashable {
     var id: String { deviationid }
 
     var bestThumbURL: URL? {
-        if let urlStr = preview?.src ?? thumbs?.last?.src ?? content?.src {
+        if let urlStr = preview?.src ?? content?.src ?? thumbs?.last?.src {
             return URL(string: urlStr)
         }
         return nil
@@ -47,20 +51,29 @@ struct DeviationMedia: Codable, Hashable {
 }
 
 struct DAUser: Codable, Identifiable, Hashable {
-    let userid: String
+    let userid: String?
     let username: String
     let usericon: String?
 
-    var id: String { userid }
+    var id: String { userid ?? username }
 }
 
 struct FriendsResponse: Codable {
-    let results: [FriendEntry]
+    let results: [FriendEntry]?
     let has_more: Bool?
     let next_offset: Int?
+
+    var safeResults: [FriendEntry] {
+        results ?? []
+    }
 }
 
 struct FriendEntry: Codable, Identifiable, Hashable {
     let user: DAUser
-    var id: String { user.userid }
+    var id: String { user.id }
+}
+
+struct FaveResponse: Codable {
+    let result: String?
+    let favourites: Int?
 }
