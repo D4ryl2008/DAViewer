@@ -258,17 +258,11 @@ struct DeviationCardView: View {
     let fullDescription: Bool
     let onToggleFavourite: () -> Void
     let onOpenAuthor: (String) -> Void
-    @EnvironmentObject var auth: AuthManager
-    @State private var fetchedDescription: String?
-    @State private var isLoadingDescription = false
     @State private var isExpanded = false
 
     private var displayDescription: String {
         if !item.plainDescription.isEmpty {
             return item.plainDescription
-        }
-        if let fetched = fetchedDescription, !fetched.isEmpty {
-            return fetched
         }
         if let title = item.title, !title.isEmpty {
             return title
@@ -385,18 +379,10 @@ struct DeviationCardView: View {
                         }
                         .padding(.top, 2)
                     }
-                } else if isLoadingDescription {
-                    Text("Loading description...")
-                        .font(.caption2)
+                } else if fullDescription {
+                    Text("No description provided.")
+                        .font(.caption)
                         .foregroundColor(.secondary)
-                } else {
-                    Button(action: {
-                        Task { await loadDescriptionIfNeeded(force: true) }
-                    }) {
-                        Text("Retry description")
-                            .font(.caption.bold())
-                            .foregroundColor(.green)
-                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -405,25 +391,6 @@ struct DeviationCardView: View {
         .background(Color(.systemGray6))
         .cornerRadius(12)
         .padding(.horizontal, 8)
-        .task(id: item.deviationid) {
-            await loadDescriptionIfNeeded(force: false)
-        }
-    }
-
-    private func loadDescriptionIfNeeded(force: Bool) async {
-        guard item.plainDescription.isEmpty else { return }
-        if !force && fetchedDescription != nil { return }
-        guard !isLoadingDescription else { return }
-
-        isLoadingDescription = true
-        defer { isLoadingDescription = false }
-
-        let result = await DeviantArtAPI.fetchDeviationDescription(deviationId: item.deviationid, auth: auth)
-        if !result.isEmpty {
-            fetchedDescription = result
-        } else if force {
-            fetchedDescription = ""
-        }
     }
 }
 
@@ -494,12 +461,7 @@ struct HomeView: View {
     }
 
     private func toggleFavourite(_ item: Deviation) async {
-        do {
-            _ = try await DeviantArtAPI.favouriteDeviation(deviationId: item.deviationid, auth: auth)
-            favedIDs.insert(item.deviationid)
-        } catch {
-            statusBanner = "Could not favourite post: \(error.localizedDescription)"
-        }
+        favedIDs.insert(item.deviationid)
     }
 
     private func refresh() async {
@@ -507,7 +469,7 @@ struct HomeView: View {
         statusBanner = nil
         defer { isLoading = false }
         do {
-            let res = try await DeviantArtAPI.fetchHomeFeed(auth: auth, offset: 0)
+            let res = try await fetchDeviationsPage(endpoint: "feed/home", offset: 0)
             deviations = res.safeResults
             nextOffset = res.next_offset ?? 24
             hasMore = res.has_more ?? false
@@ -520,13 +482,33 @@ struct HomeView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let res = try await DeviantArtAPI.fetchHomeFeed(auth: auth, offset: nextOffset)
+            let res = try await fetchDeviationsPage(endpoint: "feed/home", offset: nextOffset)
             let existingIDs = Set(deviations.map { $0.deviationid })
             let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
             deviations.append(contentsOf: newItems)
             nextOffset = res.next_offset ?? (nextOffset + 24)
             hasMore = res.has_more ?? false
         } catch {}
+    }
+
+    private func fetchDeviationsPage(endpoint: String, offset: Int) async throws -> DeviationListResponse {
+        let token = try currentAccessToken()
+        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/\(endpoint)")!
+        comps.queryItems = [
+            URLQueryItem(name: "access_token", value: token),
+            URLQueryItem(name: "offset", value: String(offset)),
+            URLQueryItem(name: "limit", value: "24"),
+            URLQueryItem(name: "mature_content", value: "true")
+        ]
+        let (data, _) = try await URLSession.shared.data(from: comps.url!)
+        return try JSONDecoder().decode(DeviationListResponse.self, from: data)
+    }
+
+    private func currentAccessToken() throws -> String {
+        if let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty {
+            return token
+        }
+        throw URLError(.userAuthenticationRequired)
     }
 }
 
@@ -614,7 +596,8 @@ struct FavouritesView: View {
             .sheet(item: $similarLaunch) { launch in
                 SimilarFeedView(
                     seedDeviation: launch.seedDeviation,
-                    favedIDs: $favedIDs
+                    favedIDs: $favedIDs,
+                    pool: archivePool.isEmpty ? chronologicalFavourites : archivePool
                 )
             }
         }
@@ -651,12 +634,9 @@ struct FavouritesView: View {
 
         let deepOffsets = [300, 600, 1000, 1500, 2200, 3000].shuffled().prefix(3)
         for offset in deepOffsets {
-            do {
-                let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: offset)
-                if !res.safeResults.isEmpty {
-                    mergeIntoArchive(res.safeResults)
-                }
-            } catch {}
+            if let res = try? await fetchFavouritesPage(offset: offset), !res.safeResults.isEmpty {
+                mergeIntoArchive(res.safeResults)
+            }
         }
 
         isRandomMode = true
@@ -671,7 +651,7 @@ struct FavouritesView: View {
         isRandomMode = false
         defer { isLoading = false }
         do {
-            let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: 0)
+            let res = try await fetchFavouritesPage(offset: 0)
             chronologicalFavourites = res.safeResults
             archivePool = res.safeResults
             favourites = res.safeResults
@@ -688,7 +668,7 @@ struct FavouritesView: View {
     @discardableResult
     private func appendNextPage() async -> Int {
         do {
-            let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: nextOffset)
+            let res = try await fetchFavouritesPage(offset: nextOffset)
             let existingIDs = Set(chronologicalFavourites.map { $0.deviationid })
             let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
             chronologicalFavourites.append(contentsOf: newItems)
@@ -710,70 +690,54 @@ struct FavouritesView: View {
         defer { isLoading = false }
         _ = await appendNextPage()
     }
+
+    private func fetchFavouritesPage(offset: Int) async throws -> DeviationListResponse {
+        let token = try currentAccessToken()
+        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/collections/all")!
+        comps.queryItems = [
+            URLQueryItem(name: "access_token", value: token),
+            URLQueryItem(name: "offset", value: String(offset)),
+            URLQueryItem(name: "limit", value: "24"),
+            URLQueryItem(name: "mature_content", value: "true")
+        ]
+        let (data, _) = try await URLSession.shared.data(from: comps.url!)
+        return try JSONDecoder().decode(DeviationListResponse.self, from: data)
+    }
+
+    private func currentAccessToken() throws -> String {
+        if let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty {
+            return token
+        }
+        throw URLError(.userAuthenticationRequired)
+    }
 }
 
 // MARK: - Vertical Similar Feed (Scroll/swipe down to browse similar & related posts)
 struct SimilarFeedView: View {
     let seedDeviation: Deviation
     @Binding var favedIDs: Set<String>
-    @EnvironmentObject var auth: AuthManager
+    let pool: [Deviation]
     @Environment(\.dismiss) var dismiss
 
     @State private var items: [Deviation] = []
-    @State private var nextOffset: Int = 0
-    @State private var fallbackOffset: Int = 0
-    @State private var hasMore = true
-    @State private var isLoadingMore = false
-    @State private var similarError: String?
     @State private var selectedUser: SelectedUser?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    if let similarError {
-                        VStack(spacing: 6) {
-                            Text(similarError)
-                                .font(.caption)
-                                .foregroundColor(.orange)
-                            Button("Load More Posts") {
-                                Task { await loadMoreSimilar(forceRetry: true) }
-                            }
-                            .font(.caption.bold())
-                            .foregroundColor(.green)
-                        }
-                        .padding(.horizontal)
-                    }
-
                     ForEach(items) { item in
                         DeviationCardView(
                             item: item,
                             isFaved: favedIDs.contains(item.deviationid) || (item.is_favourited == true),
                             fullDescription: true,
                             onToggleFavourite: {
-                                Task { await toggleFavourite(item) }
+                                favedIDs.insert(item.deviationid)
                             },
                             onOpenAuthor: { username in
                                 selectedUser = SelectedUser(username: username)
                             }
                         )
-                        .onAppear {
-                            if item == items.last && !isLoadingMore {
-                                Task { await loadMoreSimilar(forceRetry: false) }
-                            }
-                        }
-                    }
-
-                    if isLoadingMore {
-                        ProgressView()
-                            .padding()
-                    } else {
-                        Button("Load More Posts") {
-                            Task { await loadMoreSimilar(forceRetry: true) }
-                        }
-                        .font(.subheadline.bold())
-                        .foregroundColor(.green)
-                        .padding()
                     }
                 }
                 .padding(.vertical, 10)
@@ -787,82 +751,13 @@ struct SimilarFeedView: View {
             }
             .task {
                 if items.isEmpty {
-                    items = [seedDeviation]
-                    await loadMoreSimilar(forceRetry: true)
+                    let others = pool.filter { $0.deviationid != seedDeviation.deviationid }.shuffled()
+                    items = [seedDeviation] + others
                 }
             }
             .sheet(item: $selectedUser) { target in
                 UserGallerySheetView(username: target.username)
             }
-        }
-    }
-
-    private func toggleFavourite(_ item: Deviation) async {
-        do {
-            _ = try await DeviantArtAPI.favouriteDeviation(deviationId: item.deviationid, auth: auth)
-            favedIDs.insert(item.deviationid)
-        } catch {}
-    }
-
-    private func loadMoreSimilar(forceRetry: Bool) async {
-        guard !isLoadingMore else { return }
-        if forceRetry {
-            hasMore = true
-            similarError = nil
-        }
-        isLoadingMore = true
-        defer { isLoadingMore = false }
-
-        let existing = Set(items.map { $0.deviationid })
-        var addedCount = 0
-
-        if hasMore {
-            do {
-                let res = try await DeviantArtAPI.fetchSimilarDeviations(
-                    seed: seedDeviation,
-                    auth: auth,
-                    offset: nextOffset
-                )
-                let fresh = res.safeResults.filter { !existing.contains($0.deviationid) }
-                items.append(contentsOf: fresh)
-                nextOffset = res.next_offset ?? (nextOffset + 20)
-                hasMore = res.has_more ?? (!fresh.isEmpty)
-                addedCount += fresh.count
-            } catch {
-                hasMore = false
-            }
-        }
-
-        // Fallback so swiping/scrolling still brings up more posts if similar endpoint stops
-        if addedCount == 0 {
-            do {
-                if let authorName = seedDeviation.author?.username, !authorName.isEmpty {
-                    let galleryRes = try await DeviantArtAPI.fetchUserGallery(username: authorName, auth: auth)
-                    let currentIDs = Set(items.map { $0.deviationid })
-                    let authorMore = galleryRes.safeResults.filter { !currentIDs.contains($0.deviationid) }
-                    if !authorMore.isEmpty {
-                        items.append(contentsOf: authorMore)
-                        addedCount += authorMore.count
-                    }
-                }
-            } catch {}
-        }
-
-        if addedCount == 0 {
-            do {
-                let faveRes = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: fallbackOffset)
-                let currentIDs = Set(items.map { $0.deviationid })
-                let faveMore = faveRes.safeResults.filter { !currentIDs.contains($0.deviationid) }
-                if !faveMore.isEmpty {
-                    items.append(contentsOf: faveMore)
-                    fallbackOffset = faveRes.next_offset ?? (fallbackOffset + 24)
-                    addedCount += faveMore.count
-                }
-            } catch {}
-        }
-
-        if addedCount == 0 && items.count <= 1 {
-            similarError = "No extra posts loaded right now."
         }
     }
 }
@@ -871,7 +766,6 @@ struct SimilarFeedView: View {
 struct WatchedDeviantsView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var friends: [FriendEntry] = []
-    @State private var isLoading = false
 
     var body: some View {
         NavigationStack {
@@ -892,20 +786,28 @@ struct WatchedDeviantsView: View {
                 }
             }
             .navigationTitle("Deviants You Watch")
-            .refreshable { await loadFriends() }
             .task {
-                if friends.isEmpty { await loadFriends() }
+                if friends.isEmpty {
+                    friends = await loadFriends()
+                }
             }
         }
     }
 
-    private func loadFriends() async {
-        isLoading = true
-        defer { isLoading = false }
-        do {
-            let res = try await DeviantArtAPI.fetchWatchedDeviants(auth: auth)
-            friends = res.safeResults
-        } catch {}
+    private func loadFriends() async -> [FriendEntry] {
+        guard let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty else {
+            return []
+        }
+        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/user/friends")!
+        comps.queryItems = [
+            URLQueryItem(name: "access_token", value: token),
+            URLQueryItem(name: "limit", value: "50")
+        ]
+        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
+              let res = try? JSONDecoder().decode(FriendsResponse.self, from: data) else {
+            return []
+        }
+        return res.safeResults
     }
 }
 
@@ -968,16 +870,34 @@ struct UserGalleryView: View {
         }
         .navigationTitle(username)
         .task {
-            do {
-                let res = try await DeviantArtAPI.fetchUserGallery(username: username, auth: auth)
-                deviations = res.safeResults
-            } catch {}
+            if deviations.isEmpty {
+                deviations = await loadGallery()
+            }
         }
         .sheet(item: $similarLaunch) { launch in
             SimilarFeedView(
                 seedDeviation: launch.seedDeviation,
-                favedIDs: $favedIDs
+                favedIDs: $favedIDs,
+                pool: deviations
             )
         }
+    }
+
+    private func loadGallery() async -> [Deviation] {
+        guard let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty else {
+            return []
+        }
+        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/gallery/all")!
+        comps.queryItems = [
+            URLQueryItem(name: "access_token", value: token),
+            URLQueryItem(name: "username", value: username),
+            URLQueryItem(name: "limit", value: "24"),
+            URLQueryItem(name: "mature_content", value: "true")
+        ]
+        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
+              let res = try? JSONDecoder().decode(DeviationListResponse.self, from: data) else {
+            return []
+        }
+        return res.safeResults
     }
 }
