@@ -12,32 +12,6 @@ struct SimilarFeedLaunch: Identifiable {
     let seedDeviation: Deviation
 }
 
-private enum AuthTokenReader {
-    static func token(from auth: AuthManager) -> String? {
-        let mirror = Mirror(reflecting: auth)
-        for child in mirror.children {
-            if let key = child.label?.lowercased(),
-               (key.contains("token") || key.contains("access") || key.contains("session")),
-               let str = child.value as? String,
-               !str.isEmpty {
-                return str
-            }
-            if let nested = child.value as? AnyObject {
-                let subMirror = Mirror(reflecting: nested)
-                for subChild in subMirror.children {
-                    if let key = subChild.label?.lowercased(),
-                       (key.contains("token") || key.contains("access") || key.contains("session")),
-                       let str = subChild.value as? String,
-                       !str.isEmpty {
-                        return str
-                    }
-                }
-            }
-        }
-        return nil
-    }
-}
-
 struct ContentView: View {
     @EnvironmentObject var auth: AuthManager
 
@@ -78,7 +52,7 @@ struct LoginView: View {
             Text("DA Viewer")
                 .font(.largeTitle.bold())
 
-            Text("Sign in with your DeviantArt account (including Continue with Apple) to browse your feed, watch list, and mature content natively.")
+            Text("Sign in with your DeviantArt account to browse your feed, watch list, and mature content natively.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -103,6 +77,7 @@ struct LoginView: View {
                 Text(error)
                     .font(.caption)
                     .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal)
             }
         }
@@ -491,7 +466,11 @@ struct HomeView: View {
         statusBanner = nil
         defer { isLoading = false }
         do {
-            let res = try await fetchDeviationsPage(endpoint: "feed/home", offset: 0)
+            let res: DeviationListResponse = try await DeviantArtAPI.shared.get("feed/home", params: [
+                "offset": String(0),
+                "limit": "24",
+                "mature_content": "true"
+            ])
             deviations = res.safeResults
             nextOffset = res.next_offset ?? 24
             hasMore = res.has_more ?? false
@@ -504,28 +483,17 @@ struct HomeView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            let res = try await fetchDeviationsPage(endpoint: "feed/home", offset: nextOffset)
+            let res: DeviationListResponse = try await DeviantArtAPI.shared.get("feed/home", params: [
+                "offset": String(nextOffset),
+                "limit": "24",
+                "mature_content": "true"
+            ])
             let existingIDs = Set(deviations.map { $0.deviationid })
             let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
             deviations.append(contentsOf: newItems)
             nextOffset = res.next_offset ?? (nextOffset + 24)
             hasMore = res.has_more ?? false
         } catch {}
-    }
-
-    private func fetchDeviationsPage(endpoint: String, offset: Int) async throws -> DeviationListResponse {
-        guard let token = AuthTokenReader.token(from: auth) else {
-            throw URLError(.userAuthenticationRequired)
-        }
-        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/\(endpoint)")!
-        comps.queryItems = [
-            URLQueryItem(name: "access_token", value: token),
-            URLQueryItem(name: "offset", value: String(offset)),
-            URLQueryItem(name: "limit", value: "24"),
-            URLQueryItem(name: "mature_content", value: "true")
-        ]
-        let (data, _) = try await URLSession.shared.data(from: comps.url!)
-        return try JSONDecoder().decode(DeviationListResponse.self, from: data)
     }
 }
 
@@ -651,7 +619,11 @@ struct FavouritesView: View {
 
         let deepOffsets = [300, 600, 1000, 1500, 2200, 3000].shuffled().prefix(3)
         for offset in deepOffsets {
-            if let res = try? await fetchFavouritesPage(offset: offset), !res.safeResults.isEmpty {
+            if let res: DeviationListResponse = try? await DeviantArtAPI.shared.get("collections/all", params: [
+                "offset": String(offset),
+                "limit": "24",
+                "mature_content": "true"
+            ]), !res.safeResults.isEmpty {
                 mergeIntoArchive(res.safeResults)
             }
         }
@@ -668,7 +640,11 @@ struct FavouritesView: View {
         isRandomMode = false
         defer { isLoading = false }
         do {
-            let res = try await fetchFavouritesPage(offset: 0)
+            let res: DeviationListResponse = try await DeviantArtAPI.shared.get("collections/all", params: [
+                "offset": "0",
+                "limit": "24",
+                "mature_content": "true"
+            ])
             chronologicalFavourites = res.safeResults
             archivePool = res.safeResults
             favourites = res.safeResults
@@ -685,7 +661,11 @@ struct FavouritesView: View {
     @discardableResult
     private func appendNextPage() async -> Int {
         do {
-            let res = try await fetchFavouritesPage(offset: nextOffset)
+            let res: DeviationListResponse = try await DeviantArtAPI.shared.get("collections/all", params: [
+                "offset": String(nextOffset),
+                "limit": "24",
+                "mature_content": "true"
+            ])
             let existingIDs = Set(chronologicalFavourites.map { $0.deviationid })
             let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
             chronologicalFavourites.append(contentsOf: newItems)
@@ -706,21 +686,6 @@ struct FavouritesView: View {
         isLoading = true
         defer { isLoading = false }
         _ = await appendNextPage()
-    }
-
-    private func fetchFavouritesPage(offset: Int) async throws -> DeviationListResponse {
-        guard let token = AuthTokenReader.token(from: auth) else {
-            throw URLError(.userAuthenticationRequired)
-        }
-        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/collections/all")!
-        comps.queryItems = [
-            URLQueryItem(name: "access_token", value: token),
-            URLQueryItem(name: "offset", value: String(offset)),
-            URLQueryItem(name: "limit", value: "24"),
-            URLQueryItem(name: "mature_content", value: "true")
-        ]
-        let (data, _) = try await URLSession.shared.data(from: comps.url!)
-        return try JSONDecoder().decode(DeviationListResponse.self, from: data)
     }
 }
 
@@ -807,16 +772,9 @@ struct WatchedDeviantsView: View {
     }
 
     private func loadFriends() async -> [FriendEntry] {
-        guard let token = AuthTokenReader.token(from: auth) else {
-            return []
-        }
-        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/user/friends")!
-        comps.queryItems = [
-            URLQueryItem(name: "access_token", value: token),
-            URLQueryItem(name: "limit", value: "50")
-        ]
-        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
-              let res = try? JSONDecoder().decode(FriendsResponse.self, from: data) else {
+        guard let res: FriendsResponse = try? await DeviantArtAPI.shared.get("user/friends", params: [
+            "limit": "50"
+        ]) else {
             return []
         }
         return res.safeResults
@@ -896,18 +854,11 @@ struct UserGalleryView: View {
     }
 
     private func loadGallery() async -> [Deviation] {
-        guard let token = AuthTokenReader.token(from: auth) else {
-            return []
-        }
-        var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/gallery/all")!
-        comps.queryItems = [
-            URLQueryItem(name: "access_token", value: token),
-            URLQueryItem(name: "username", value: username),
-            URLQueryItem(name: "limit", value: "24"),
-            URLQueryItem(name: "mature_content", value: "true")
-        ]
-        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
-              let res = try? JSONDecoder().decode(DeviationListResponse.self, from: data) else {
+        guard let res: DeviationListResponse = try? await DeviantArtAPI.shared.get("gallery/all", params: [
+            "username": username,
+            "limit": "24",
+            "mature_content": "true"
+        ]) else {
             return []
         }
         return res.safeResults
