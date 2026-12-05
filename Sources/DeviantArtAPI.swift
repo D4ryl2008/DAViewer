@@ -62,12 +62,23 @@ class DeviantArtAPI {
     }
 
     static func favouriteDeviation(deviationId: String, auth: AuthManager) async throws -> FaveResponse {
-        return try await request(
-            endpoint: "/collections/fave/\(deviationId)",
-            queryItems: [],
-            auth: auth,
-            method: "POST"
-        )
+        guard let token = await auth.accessToken else {
+            throw URLError(.userAuthenticationRequired)
+        }
+
+        let url = URL(string: "\(baseURL)/collections/fave/\(deviationId)")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let bodyText = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "DeviantArtAPI", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: bodyText])
+        }
+
+        return try JSONDecoder().decode(FaveResponse.self, from: data)
     }
 
     static func fetchWatchedDeviants(auth: AuthManager, offset: Int = 0) async throws -> FriendsResponse {
