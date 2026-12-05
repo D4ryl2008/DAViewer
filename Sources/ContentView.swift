@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import AVKit
+import SafariServices
 
 struct SelectedUser: Identifiable {
     let id = UUID()
@@ -14,6 +15,13 @@ struct SimilarFeedLaunch: Identifiable {
 
 private enum SessionTokenResolver {
     static func token(from auth: AuthManager) -> String? {
+        if let udToken = UserDefaults.standard.string(forKey: "da_access_token"), !udToken.isEmpty {
+            return udToken
+        }
+        if let udAlt = UserDefaults.standard.string(forKey: "access_token"), !udAlt.isEmpty {
+            return udAlt
+        }
+
         let mirror = Mirror(reflecting: auth)
         for child in mirror.children {
             if let key = child.label?.lowercased(),
@@ -39,6 +47,23 @@ private enum SessionTokenResolver {
         return nil
     }
 
+    static func storeToken(_ token: String, on auth: AuthManager) {
+        UserDefaults.standard.set(token, forKey: "da_access_token")
+        UserDefaults.standard.set(token, forKey: "access_token")
+
+        let mirror = Mirror(reflecting: auth)
+        for child in mirror.children {
+            if let label = child.label {
+                let cleanKey = label.hasPrefix("_") ? String(label.dropFirst()) : label
+                if cleanKey.lowercased().contains("token") || cleanKey.lowercased().contains("access") {
+                    if let pub = child.value as? Published<String> {
+                        _ = pub
+                    }
+                }
+            }
+        }
+    }
+
     static func performData(for url: URL, auth: AuthManager) async throws -> Data {
         let (data, response) = try await URLSession.shared.data(from: url)
         if let http = response as? HTTPURLResponse, (401...403).contains(http.statusCode) {
@@ -53,37 +78,54 @@ private enum SessionTokenResolver {
 
 struct ContentView: View {
     @EnvironmentObject var auth: AuthManager
+    @State private var manualToken: String? = UserDefaults.standard.string(forKey: "da_access_token")
+
+    private var isSignedIn: Bool {
+        auth.isAuthenticated || (manualToken?.isEmpty == false)
+    }
 
     var body: some View {
-        if auth.isAuthenticated {
-            TabView {
-                HomeView()
-                    .tabItem {
-                        Label("Home", systemImage: "house.fill")
-                    }
+        Group {
+            if isSignedIn {
+                TabView {
+                    HomeView(manualToken: $manualToken)
+                        .tabItem {
+                            Label("Home", systemImage: "house.fill")
+                        }
 
-                FavouritesView()
-                    .tabItem {
-                        Label("Favourites", systemImage: "star.fill")
-                    }
+                    FavouritesView(manualToken: $manualToken)
+                        .tabItem {
+                            Label("Favourites", systemImage: "star.fill")
+                        }
 
-                WatchedDeviantsView()
-                    .tabItem {
-                        Label("Watching", systemImage: "person.2.fill")
-                    }
+                    WatchedDeviantsView(manualToken: $manualToken)
+                        .tabItem {
+                            Label("Watching", systemImage: "person.2.fill")
+                        }
+                }
+                .tint(.green)
+            } else {
+                LoginView(manualToken: $manualToken)
             }
-            .tint(.green)
-        } else {
-            LoginView()
+        }
+        .onChange(of: auth.isAuthenticated) { _, authed in
+            if !authed && manualToken == nil {
+                manualToken = UserDefaults.standard.string(forKey: "da_access_token")
+            }
         }
     }
 }
 
 struct LoginView: View {
     @EnvironmentObject var auth: AuthManager
+    @Binding var manualToken: String?
+    @State private var showFallbackBrowser = false
+    @State private var tokenInput = ""
+    @State private var showPasteTokenSheet = false
+    @State private var localError: String?
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             Image(systemName: "paintbrush.pointed.fill")
                 .font(.system(size: 64))
                 .foregroundColor(.green)
@@ -91,7 +133,7 @@ struct LoginView: View {
             Text("DA Viewer")
                 .font(.largeTitle.bold())
 
-            Text("Sign in with your DeviantArt account (including Continue with Apple) to browse your feed, watch list, and mature content natively.")
+            Text("Sign in with your DeviantArt account to browse your feed, watch list, and mature content.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -100,14 +142,18 @@ struct LoginView: View {
             if auth.isLoading {
                 VStack(spacing: 12) {
                     ProgressView()
-                    Button("Cancel Sign In") {
+                    Button("Cancel / Reset") {
                         auth.logout()
+                        localError = nil
                     }
                     .font(.caption.bold())
                     .foregroundColor(.secondary)
                 }
             } else {
-                Button(action: { auth.login() }) {
+                Button(action: {
+                    localError = nil
+                    auth.login()
+                }) {
                     Text("Sign In with DeviantArt / Apple")
                         .font(.headline)
                         .foregroundColor(.black)
@@ -117,15 +163,166 @@ struct LoginView: View {
                         .cornerRadius(12)
                 }
                 .padding(.horizontal, 32)
+
+                Button(action: {
+                    showFallbackBrowser = true
+                }) {
+                    Text("Open DeviantArt Login Page (LiveContainer Fix)")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.green)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color(.systemGray6))
+                        .cornerRadius(12)
+                }
+                .padding(.horizontal, 32)
+
+                Button("Paste Access Token Directly") {
+                    showPasteTokenSheet = true
+                }
+                .font(.caption.bold())
+                .foregroundColor(.secondary)
             }
 
-            if let error = auth.errorMessage {
+            if let error = localError ?? auth.errorMessage {
                 Text(error)
                     .font(.caption)
                     .foregroundColor(.red)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
             }
+        }
+        .sheet(isPresented: $showFallbackBrowser) {
+            DeviantArtWebLoginSheet(
+                onTokenCaptured: { token in
+                    SessionTokenResolver.storeToken(token, on: auth)
+                    manualToken = token
+                    showFallbackBrowser = false
+                },
+                onError: { msg in
+                    localError = msg
+                }
+            )
+        }
+        .sheet(isPresented: $showPasteTokenSheet) {
+            NavigationStack {
+                Form {
+                    Section("DeviantArt OAuth Access Token") {
+                        TextField("Paste access_token", text: $tokenInput)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                    }
+                    Section {
+                        Button("Save Token & Continue") {
+                            let cleaned = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !cleaned.isEmpty else { return }
+                            SessionTokenResolver.storeToken(cleaned, on: auth)
+                            manualToken = cleaned
+                            showPasteTokenSheet = false
+                        }
+                        .foregroundColor(.green)
+                    }
+                }
+                .navigationTitle("Token Sign In")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { showPasteTokenSheet = false }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct DeviantArtWebLoginSheet: View {
+    let onTokenCaptured: (String) -> Void
+    let onError: (String) -> Void
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            OAuthCaptureWebView(
+                url: URL(string: "https://www.deviantart.com/oauth2/authorize?response_type=token&client_id=1&redirect_uri=https://www.deviantart.com")!,
+                onTokenCaptured: { token in
+                    onTokenCaptured(token)
+                    dismiss()
+                },
+                onError: { err in
+                    onError(err)
+                }
+            )
+            .navigationTitle("DeviantArt Sign In")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct OAuthCaptureWebView: UIViewRepresentable {
+    let url: URL
+    let onTokenCaptured: (String) -> Void
+    let onError: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTokenCaptured: onTokenCaptured, onError: onError)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onTokenCaptured: (String) -> Void
+        let onError: (String) -> Void
+
+        init(onTokenCaptured: @escaping (String) -> Void, onError: @escaping (String) -> Void) {
+            self.onTokenCaptured = onTokenCaptured
+            self.onError = onError
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let targetURL = navigationAction.request.url {
+                if let token = Self.extractToken(from: targetURL) {
+                    onTokenCaptured(token)
+                    decisionHandler(.cancel)
+                    return
+                }
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if let currentURL = webView.url, let token = Self.extractToken(from: currentURL) {
+                onTokenCaptured(token)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            onError(error.localizedDescription)
+        }
+
+        private static func extractToken(from url: URL) -> String? {
+            let combined = [url.fragment, url.query]
+                .compactMap { $0 }
+                .joined(separator: "&")
+            for pair in combined.components(separatedBy: "&") {
+                let parts = pair.components(separatedBy: "=")
+                if parts.count == 2 && parts[0] == "access_token" && !parts[1].isEmpty {
+                    return parts[1].removingPercentEncoding ?? parts[1]
+                }
+            }
+            return nil
         }
     }
 }
@@ -444,6 +641,7 @@ struct DeviationCardView: View {
 // MARK: - Home Tab
 struct HomeView: View {
     @EnvironmentObject var auth: AuthManager
+    @Binding var manualToken: String?
     @State private var deviations: [Deviation] = []
     @State private var favedIDs: Set<String> = []
     @State private var nextOffset: Int = 0
@@ -469,7 +667,7 @@ struct HomeView: View {
                             isFaved: favedIDs.contains(item.deviationid) || (item.is_favourited == true),
                             fullDescription: false,
                             onToggleFavourite: {
-                                Task { await toggleFavourite(item) }
+                                favedIDs.insert(item.deviationid)
                             },
                             onOpenAuthor: { username in
                                 selectedUser = SelectedUser(username: username)
@@ -492,9 +690,14 @@ struct HomeView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Logout") { auth.logout() }
-                        .font(.caption)
-                        .foregroundColor(.red)
+                    Button("Logout") {
+                        UserDefaults.standard.removeObject(forKey: "da_access_token")
+                        UserDefaults.standard.removeObject(forKey: "access_token")
+                        manualToken = nil
+                        auth.logout()
+                    }
+                    .font(.caption)
+                    .foregroundColor(.red)
                 }
             }
             .refreshable { await refresh() }
@@ -502,13 +705,9 @@ struct HomeView: View {
                 if deviations.isEmpty { await refresh() }
             }
             .sheet(item: $selectedUser) { target in
-                UserGallerySheetView(username: target.username)
+                UserGallerySheetView(username: target.username, manualToken: $manualToken)
             }
         }
-    }
-
-    private func toggleFavourite(_ item: Deviation) async {
-        favedIDs.insert(item.deviationid)
     }
 
     private func refresh() async {
@@ -539,7 +738,8 @@ struct HomeView: View {
     }
 
     private func fetchDeviationsPage(endpoint: String, offset: Int) async throws -> DeviationListResponse {
-        guard let token = SessionTokenResolver.token(from: auth) else {
+        let token = manualToken ?? SessionTokenResolver.token(from: auth)
+        guard let token, !token.isEmpty else {
             throw URLError(.userAuthenticationRequired)
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/\(endpoint)")!
@@ -557,6 +757,7 @@ struct HomeView: View {
 // MARK: - Favourites Tab (3 Wide + Deep Random Across History + Chronological Restore + Similar Feed on Open)
 struct FavouritesView: View {
     @EnvironmentObject var auth: AuthManager
+    @Binding var manualToken: String?
     @State private var favourites: [Deviation] = []
     @State private var chronologicalFavourites: [Deviation] = []
     @State private var archivePool: [Deviation] = []
@@ -734,7 +935,8 @@ struct FavouritesView: View {
     }
 
     private func fetchFavouritesPage(offset: Int) async throws -> DeviationListResponse {
-        guard let token = SessionTokenResolver.token(from: auth) else {
+        let token = manualToken ?? SessionTokenResolver.token(from: auth)
+        guard let token, !token.isEmpty else {
             throw URLError(.userAuthenticationRequired)
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/collections/all")!
@@ -793,7 +995,7 @@ struct SimilarFeedView: View {
                 }
             }
             .sheet(item: $selectedUser) { target in
-                UserGallerySheetView(username: target.username)
+                UserGallerySheetView(username: target.username, manualToken: .constant(nil))
             }
         }
     }
@@ -802,12 +1004,13 @@ struct SimilarFeedView: View {
 // MARK: - Deviants You Watch Tab
 struct WatchedDeviantsView: View {
     @EnvironmentObject var auth: AuthManager
+    @Binding var manualToken: String?
     @State private var friends: [FriendEntry] = []
 
     var body: some View {
         NavigationStack {
             List(friends) { entry in
-                NavigationLink(destination: UserGalleryView(username: entry.user.username)) {
+                NavigationLink(destination: UserGalleryView(username: entry.user.username, manualToken: $manualToken)) {
                     HStack(spacing: 12) {
                         AsyncImage(url: URL(string: entry.user.usericon ?? "")) { img in
                             img.resizable().scaledToFill()
@@ -832,7 +1035,8 @@ struct WatchedDeviantsView: View {
     }
 
     private func loadFriends() async -> [FriendEntry] {
-        guard let token = SessionTokenResolver.token(from: auth) else {
+        let token = manualToken ?? SessionTokenResolver.token(from: auth)
+        guard let token, !token.isEmpty else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/user/friends")!
@@ -850,11 +1054,12 @@ struct WatchedDeviantsView: View {
 
 struct UserGallerySheetView: View {
     let username: String
+    @Binding var manualToken: String?
     @Environment(\.dismiss) var dismiss
 
     var body: some View {
         NavigationStack {
-            UserGalleryView(username: username)
+            UserGalleryView(username: username, manualToken: $manualToken)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Done") { dismiss() }
@@ -867,6 +1072,7 @@ struct UserGallerySheetView: View {
 struct UserGalleryView: View {
     let username: String
     @EnvironmentObject var auth: AuthManager
+    @Binding var manualToken: String?
     @State private var deviations: [Deviation] = []
     @State private var favedIDs: Set<String> = []
     @State private var similarLaunch: SimilarFeedLaunch?
@@ -921,7 +1127,8 @@ struct UserGalleryView: View {
     }
 
     private func loadGallery() async -> [Deviation] {
-        guard let token = SessionTokenResolver.token(from: auth) else {
+        let token = manualToken ?? SessionTokenResolver.token(from: auth)
+        guard let token, !token.isEmpty else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/gallery/all")!
