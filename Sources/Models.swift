@@ -16,17 +16,7 @@ struct DeviationListResponse: Codable {
     }
 }
 
-struct DeviationPrice: Codable, Hashable {
-    let amount: Double?
-    let currency: String?
-}
-
-struct DeviationTierAccess: Codable, Hashable {
-    let tier_id: String?
-    let name: String?
-}
-
-struct Deviation: Codable, Identifiable, Hashable {
+struct Deviation: Identifiable, Hashable {
     let deviationid: String
     let title: String?
     let url: String?
@@ -35,10 +25,8 @@ struct Deviation: Codable, Identifiable, Hashable {
     let category: String?
     let is_mature: Bool?
     let is_favourited: Bool?
-    let is_purchasable: Bool?
-    let is_locked: Bool?
-    let price: DeviationPrice?
-    let tier_access: DeviationTierAccess?
+    let detectedPaid: Bool
+    let lockLabel: String
     let author: DAUser?
     let content: DeviationMedia?
     let preview: DeviationMedia?
@@ -48,13 +36,7 @@ struct Deviation: Codable, Identifiable, Hashable {
     var id: String { deviationid }
 
     var isPaidOrLocked: Bool {
-        if is_locked == true || is_purchasable == true {
-            return true
-        }
-        if tier_access != nil {
-            return true
-        }
-        if let amount = price?.amount, amount > 0 {
+        if detectedPaid {
             return true
         }
 
@@ -97,14 +79,7 @@ struct Deviation: Codable, Identifiable, Hashable {
     }
 
     var lockBadgeText: String {
-        if let amount = price?.amount, amount > 0 {
-            let cur = price?.currency ?? "$"
-            return "PAID (\(cur)\(String(format: "%.2f", amount)))"
-        }
-        if let tierName = tier_access?.name, !tierName.isEmpty {
-            return tierName.uppercased()
-        }
-        return "PAID"
+        lockLabel
     }
 
     var plainDescription: String {
@@ -169,6 +144,121 @@ struct Deviation: Codable, Identifiable, Hashable {
             return URL(string: urlStr)
         }
         return nil
+    }
+}
+
+extension Deviation: Codable {
+    enum CodingKeys: String, CodingKey {
+        case deviationid
+        case title
+        case url
+        case description
+        case excerpt
+        case category
+        case is_mature
+        case is_favourited
+        case is_purchasable
+        case is_locked
+        case price
+        case tier_access
+        case author
+        case content
+        case preview
+        case thumbs
+        case videos
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.deviationid = try c.decode(String.self, forKey: .deviationid)
+        self.title = try? c.decodeIfPresent(String.self, forKey: .title)
+        self.url = try? c.decodeIfPresent(String.self, forKey: .url)
+        self.description = try? c.decodeIfPresent(String.self, forKey: .description)
+        self.excerpt = try? c.decodeIfPresent(String.self, forKey: .excerpt)
+        self.category = try? c.decodeIfPresent(String.self, forKey: .category)
+        self.is_mature = try? c.decodeIfPresent(Bool.self, forKey: .is_mature)
+        self.is_favourited = try? c.decodeIfPresent(Bool.self, forKey: .is_favourited)
+        self.author = try? c.decodeIfPresent(DAUser.self, forKey: .author)
+        self.content = try? c.decodeIfPresent(DeviationMedia.self, forKey: .content)
+        self.preview = try? c.decodeIfPresent(DeviationMedia.self, forKey: .preview)
+        self.thumbs = try? c.decodeIfPresent([DeviationMedia].self, forKey: .thumbs)
+        self.videos = try? c.decodeIfPresent([DeviationVideo].self, forKey: .videos)
+
+        let purchasable = (try? c.decodeIfPresent(Bool.self, forKey: .is_purchasable)) ?? false
+        let locked = (try? c.decodeIfPresent(Bool.self, forKey: .is_locked)) ?? false
+        let hasTier = c.contains(.tier_access) && ((try? c.decodeNil(forKey: .tier_access)) == false)
+
+        var paidFlag = purchasable || locked || hasTier
+        var badge = "PAID"
+
+        if c.contains(.price), (try? c.decodeNil(forKey: .price)) == false {
+            if let priceObj = try? c.decode(FlexiblePrice.self, forKey: .price) {
+                if let amt = priceObj.amount, amt > 0 {
+                    paidFlag = true
+                    let cur = priceObj.currency ?? "$"
+                    badge = "PAID (\(cur)\(String(format: "%.2f", amt)))"
+                } else {
+                    paidFlag = true
+                }
+            }
+        }
+
+        self.detectedPaid = paidFlag
+        self.lockLabel = badge
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(deviationid, forKey: .deviationid)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(url, forKey: .url)
+        try c.encodeIfPresent(description, forKey: .description)
+        try c.encodeIfPresent(excerpt, forKey: .excerpt)
+        try c.encodeIfPresent(category, forKey: .category)
+        try c.encodeIfPresent(is_mature, forKey: .is_mature)
+        try c.encodeIfPresent(is_favourited, forKey: .is_favourited)
+        try c.encodeIfPresent(author, forKey: .author)
+        try c.encodeIfPresent(content, forKey: .content)
+        try c.encodeIfPresent(preview, forKey: .preview)
+        try c.encodeIfPresent(thumbs, forKey: .thumbs)
+        try c.encodeIfPresent(videos, forKey: .videos)
+    }
+}
+
+private struct FlexiblePrice: Decodable {
+    let amount: Double?
+    let currency: String?
+
+    enum CodingKeys: String, CodingKey {
+        case amount
+        case currency
+    }
+
+    init(from decoder: Decoder) throws {
+        if let container = try? decoder.container(keyedBy: CodingKeys.self) {
+            if let d = try? container.decodeIfPresent(Double.self, forKey: .amount) {
+                self.amount = d
+            } else if let s = try? container.decodeIfPresent(String.self, forKey: .amount), let d = Double(s) {
+                self.amount = d
+            } else {
+                self.amount = nil
+            }
+            self.currency = try? container.decodeIfPresent(String.self, forKey: .currency)
+        } else if let single = try? decoder.singleValueContainer() {
+            if let d = try? single.decode(Double.self) {
+                self.amount = d
+                self.currency = nil
+            } else if let s = try? single.decode(String.self), let d = Double(s) {
+                self.amount = d
+                self.currency = nil
+            } else {
+                self.amount = nil
+                self.currency = nil
+            }
+        } else {
+            self.amount = nil
+            self.currency = nil
+        }
     }
 }
 
