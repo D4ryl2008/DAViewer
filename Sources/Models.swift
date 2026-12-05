@@ -29,6 +29,7 @@ struct Deviation: Codable, Identifiable, Hashable {
     let content: DeviationMedia?
     let preview: DeviationMedia?
     let thumbs: [DeviationMedia]?
+    let videos: [DeviationVideo]?
 
     var id: String { deviationid }
 
@@ -56,15 +57,33 @@ struct Deviation: Codable, Identifiable, Hashable {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    var videoURL: URL? {
+        if let vids = videos, !vids.isEmpty {
+            let best = vids.max(by: { ($0.width ?? 0) * ($0.height ?? 0) < ($1.width ?? 0) * ($1.height ?? 0) }) ?? vids.first
+            if let src = best?.src, let u = URL(string: src) {
+                return u
+            }
+        }
+        let candidates = [content?.src, preview?.src].compactMap { $0 }
+        for c in candidates {
+            let lower = c.lowercased()
+            if lower.contains(".mp4") || lower.contains(".m3u8") || lower.contains(".webm") {
+                if let u = URL(string: c) { return u }
+            }
+        }
+        return nil
+    }
+
+    var isVideo: Bool {
+        videoURL != nil
+    }
+
     var isGIF: Bool {
         let candidates = [content?.src, preview?.src, thumbs?.last?.src, url].compactMap { $0?.lowercased() }
         return candidates.contains { $0.contains(".gif") }
     }
 
     var bestThumbURL: URL? {
-        if isGIF, let gifStr = content?.src ?? preview?.src ?? thumbs?.last?.src {
-            return URL(string: gifStr)
-        }
         if let urlStr = preview?.src ?? content?.src ?? thumbs?.last?.src {
             return URL(string: urlStr)
         }
@@ -81,6 +100,13 @@ struct Deviation: Codable, Identifiable, Hashable {
 
 struct DeviationMedia: Codable, Hashable {
     let src: String
+    let width: Int?
+    let height: Int?
+}
+
+struct DeviationVideo: Codable, Hashable {
+    let src: String
+    let quality: String?
     let width: Int?
     let height: Int?
 }
