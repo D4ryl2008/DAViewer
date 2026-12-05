@@ -1,8 +1,13 @@
 import Foundation
 
-struct DeviationMetadataResponse: Codable {
-    let description: String?
+struct DeviationMetadataListResponse: Codable {
+    let metadata: [DeviationMetadataItem]?
+}
+
+struct DeviationMetadataItem: Codable {
+    let deviationid: String?
     let title: String?
+    let description: String?
 }
 
 class DeviantArtAPI {
@@ -56,52 +61,73 @@ class DeviantArtAPI {
         )
     }
 
-    static func fetchSimilarDeviations(seedDeviationId: String, auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
-        return try await request(
-            endpoint: "/browse/morelikethis",
-            queryItems: [
-                URLQueryItem(name: "seed", value: seedDeviationId),
-                URLQueryItem(name: "offset", value: "\(offset)"),
-                URLQueryItem(name: "limit", value: "20"),
-                URLQueryItem(name: "mature_content", value: "true"),
-                URLQueryItem(name: "ext_description", value: "true"),
-                URLQueryItem(name: "ext_preload", value: "true")
-            ],
-            auth: auth
-        )
+    static func fetchSimilarDeviations(seed: Deviation, auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
+        do {
+            let similar: DeviationListResponse = try await request(
+                endpoint: "/browse/morelikethis",
+                queryItems: [
+                    URLQueryItem(name: "seed", value: seed.deviationid),
+                    URLQueryItem(name: "offset", value: "\(offset)"),
+                    URLQueryItem(name: "limit", value: "20"),
+                    URLQueryItem(name: "mature_content", value: "true"),
+                    URLQueryItem(name: "ext_description", value: "true"),
+                    URLQueryItem(name: "ext_preload", value: "true")
+                ],
+                auth: auth
+            )
+            if !similar.safeResults.isEmpty {
+                return similar
+            }
+        } catch {}
+
+        // Fallback so scrolling down always has more posts to browse
+        if let authorName = seed.author?.username, !authorName.isEmpty {
+            let authorGallery = try await fetchUserGallery(username: authorName, auth: auth, offset: offset)
+            if !authorGallery.safeResults.isEmpty {
+                return authorGallery
+            }
+        }
+
+        return try await fetchHomeFeed(auth: auth, offset: offset)
     }
 
     static func fetchDeviationDescription(deviationId: String, auth: AuthManager) async -> String? {
         do {
-            let meta: DeviationMetadataResponse = try await request(
-                endpoint: "/deviation/metadata/\(deviationId)",
+            let res: DeviationMetadataListResponse = try await request(
+                endpoint: "/deviation/metadata",
                 queryItems: [
+                    URLQueryItem(name: "deviationids[]", value: deviationId),
                     URLQueryItem(name: "mature_content", value: "true")
                 ],
                 auth: auth
             )
-            guard let raw = meta.description, !raw.isEmpty else { return nil }
-            var text = raw
-                .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-                .replacingOccurrences(of: "</p>\\s*<p[^>]*>", with: "\n\n", options: .regularExpression)
-                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-
-            if let data = text.data(using: .utf8),
-               let attributed = try? NSAttributedString(
-                   data: data,
-                   options: [
-                       .documentType: NSAttributedString.DocumentType.html,
-                       .characterEncoding: String.Encoding.utf8.rawValue
-                   ],
-                   documentAttributes: nil
-               ) {
-                text = attributed.string
+            guard let raw = res.metadata?.first?.description, !raw.isEmpty else {
+                return nil
             }
-            let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return cleaned.isEmpty ? nil : cleaned
+            return cleanHTMLDescription(raw)
         } catch {
             return nil
         }
+    }
+
+    static func cleanHTMLDescription(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "</p>\\s*<p[^>]*>", with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+
+        if let data = text.data(using: .utf8),
+           let attributed = try? NSAttributedString(
+               data: data,
+               options: [
+                   .documentType: NSAttributedString.DocumentType.html,
+                   .characterEncoding: String.Encoding.utf8.rawValue
+               ],
+               documentAttributes: nil
+           ) {
+            text = attributed.string
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func fetchFavourites(auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
