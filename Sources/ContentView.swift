@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 struct ContentView: View {
     @EnvironmentObject var auth: AuthManager
@@ -71,17 +72,23 @@ struct LoginView: View {
     }
 }
 
-// Reliable image view that avoids stuck low-res AsyncImage states
+// Plays animated GIFs frame-by-frame or renders static images cleanly
 struct RemoteArtworkView: View {
     let url: URL?
     var contentMode: ContentMode = .fit
-    @State private var uiImage: UIImage?
+    var animateGIF: Bool = true
+
+    @State private var animatedImage: UIImage?
+    @State private var staticImage: UIImage?
     @State private var isLoading = true
-    @State private var retryCount = 0
 
     var body: some View {
         Group {
-            if let img = uiImage {
+            if let gif = animatedImage, animateGIF {
+                Image(uiImage: gif)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else if let img = staticImage {
                 Image(uiImage: img)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
@@ -94,8 +101,7 @@ struct RemoteArtworkView: View {
                     .fill(Color(.systemGray5))
                     .overlay(
                         Button(action: {
-                            retryCount += 1
-                            Task { await loadImage() }
+                            Task { await loadMedia() }
                         }) {
                             VStack(spacing: 6) {
                                 Image(systemName: "arrow.clockwise")
@@ -108,19 +114,24 @@ struct RemoteArtworkView: View {
             }
         }
         .task(id: url) {
-            await loadImage()
+            await loadMedia()
         }
     }
 
-    private func loadImage() async {
+    private func loadMedia() async {
         guard let targetURL = url else {
             isLoading = false
             return
         }
         isLoading = true
-        let cacheKey = targetURL.absoluteString as NSString
+
+        let cacheKey = (targetURL.absoluteString + (animateGIF ? "_anim" : "_static")) as NSString
         if let cached = ImageCache.shared.object(forKey: cacheKey) {
-            self.uiImage = cached
+            if cached.images != nil {
+                self.animatedImage = cached
+            } else {
+                self.staticImage = cached
+            }
             self.isLoading = false
             return
         }
@@ -129,12 +140,54 @@ struct RemoteArtworkView: View {
             var req = URLRequest(url: targetURL)
             req.cachePolicy = .returnCacheDataElseLoad
             let (data, _) = try await URLSession.shared.data(for: req)
-            if let decoded = UIImage(data: data) {
+
+            if animateGIF, let gif = Self.makeAnimatedGIF(from: data) {
+                ImageCache.shared.setObject(gif, forKey: cacheKey)
+                self.animatedImage = gif
+            } else if let decoded = UIImage(data: data) {
                 ImageCache.shared.setObject(decoded, forKey: cacheKey)
-                self.uiImage = decoded
+                self.staticImage = decoded
             }
         } catch {}
         self.isLoading = false
+    }
+
+    private static func makeAnimatedGIF(from data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        let count = CGImageSourceGetCount(source)
+        guard count > 1 else {
+            return UIImage(data: data)
+        }
+
+        var images: [UIImage] = []
+        var totalDuration: Double = 0
+
+        for i in 0..<count {
+            guard let cgImage = CGImageSourceCreateImageAtIndex(source, i, nil) else { continue }
+            let frameDuration = Self.frameDelay(at: i, source: source)
+            totalDuration += frameDuration
+            images.append(UIImage(cgImage: cgImage))
+        }
+
+        guard !images.isEmpty else { return nil }
+        let duration = totalDuration > 0 ? totalDuration : Double(count) * 0.08
+        return UIImage.animatedImage(with: images, duration: duration)
+    }
+
+    private static func frameDelay(at index: Int, source: CGImageSource) -> Double {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+              let gifDict = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any] else {
+            return 0.08
+        }
+        if let unclamped = gifDict[kCGImagePropertyGIFUnclampedDelayTime] as? Double, unclamped > 0.01 {
+            return unclamped
+        }
+        if let delay = gifDict[kCGImagePropertyGIFDelayTime] as? Double, delay > 0.01 {
+            return delay
+        }
+        return 0.08
     }
 }
 
@@ -142,7 +195,7 @@ final class ImageCache {
     static let shared = NSCache<NSString, UIImage>()
 }
 
-// MARK: - Home Tab (Recommended + Watched Feed + Favourite Button)
+// MARK: - Home Tab
 struct HomeView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var deviations: [Deviation] = []
@@ -178,6 +231,16 @@ struct HomeView: View {
                                 Text(item.author?.username ?? "Unknown")
                                     .font(.subheadline.bold())
 
+                                if item.isGIF {
+                                    Text("GIF")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.green.opacity(0.25))
+                                        .foregroundColor(.green)
+                                        .cornerRadius(4)
+                                }
+
                                 Spacer()
 
                                 if item.is_mature == true {
@@ -200,14 +263,27 @@ struct HomeView: View {
                             }
                             .padding(.horizontal, 12)
 
-                            RemoteArtworkView(url: item.fullImageURL ?? item.bestThumbURL, contentMode: .fit)
-                                .frame(maxWidth: .infinity)
-                                .onTapGesture { selectedDeviation = item }
+                            RemoteArtworkView(
+                                url: item.fullImageURL ?? item.bestThumbURL,
+                                contentMode: .fit,
+                                animateGIF: true
+                            )
+                            .frame(maxWidth: .infinity)
+                            .onTapGesture { selectedDeviation = item }
 
-                            Text(item.title ?? "Untitled")
-                                .font(.headline)
-                                .padding(.horizontal, 12)
-                                .padding(.bottom, 8)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title ?? "Untitled")
+                                    .font(.headline)
+
+                                if !item.plainDescription.isEmpty {
+                                    Text(item.plainDescription)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(4)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 10)
                         }
                         .background(Color(.systemGray6))
                         .cornerRadius(12)
@@ -239,7 +315,10 @@ struct HomeView: View {
                 if deviations.isEmpty { await refresh() }
             }
             .sheet(item: $selectedDeviation) { dev in
-                DeviationDetailView(deviation: dev, isFaved: favedIDs.contains(dev.deviationid) || (dev.is_favourited == true)) {
+                DeviationDetailView(
+                    deviation: dev,
+                    isFaved: favedIDs.contains(dev.deviationid) || (dev.is_favourited == true)
+                ) {
                     Task { await toggleFavourite(dev) }
                 }
             }
@@ -283,7 +362,7 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Favourites Tab (3 Deviations Wide + Shuffle Button)
+// MARK: - Favourites Tab
 struct FavouritesView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var favourites: [Deviation] = []
@@ -312,9 +391,13 @@ struct FavouritesView: View {
                 LazyVGrid(columns: columns, spacing: 2) {
                     ForEach(favourites) { item in
                         GeometryReader { geo in
-                            RemoteArtworkView(url: item.bestThumbURL ?? item.fullImageURL, contentMode: .fill)
-                                .frame(width: geo.size.width, height: geo.size.width)
-                                .clipped()
+                            RemoteArtworkView(
+                                url: item.bestThumbURL ?? item.fullImageURL,
+                                contentMode: .fill,
+                                animateGIF: item.isGIF
+                            )
+                            .frame(width: geo.size.width, height: geo.size.width)
+                            .clipped()
                         }
                         .aspectRatio(1, contentMode: .fit)
                         .onTapGesture { selectedDeviation = item }
@@ -438,9 +521,13 @@ struct UserGalleryView: View {
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(deviations) { item in
                     GeometryReader { geo in
-                        RemoteArtworkView(url: item.bestThumbURL ?? item.fullImageURL, contentMode: .fill)
-                            .frame(width: geo.size.width, height: geo.size.width)
-                            .clipped()
+                        RemoteArtworkView(
+                            url: item.bestThumbURL ?? item.fullImageURL,
+                            contentMode: .fill,
+                            animateGIF: item.isGIF
+                        )
+                        .frame(width: geo.size.width, height: geo.size.width)
+                        .clipped()
                     }
                     .aspectRatio(1, contentMode: .fit)
                     .onTapGesture { selectedDeviation = item }
@@ -460,7 +547,7 @@ struct UserGalleryView: View {
     }
 }
 
-// MARK: - Fullscreen Image Viewer
+// MARK: - Fullscreen Viewer + Description
 struct DeviationDetailView: View {
     let deviation: Deviation
     let isFaved: Bool
@@ -469,12 +556,47 @@ struct DeviationDetailView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                RemoteArtworkView(url: deviation.fullImageURL ?? deviation.bestThumbURL, contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    RemoteArtworkView(
+                        url: deviation.fullImageURL ?? deviation.bestThumbURL,
+                        contentMode: .fit,
+                        animateGIF: true
+                    )
+                    .frame(maxWidth: .infinity)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(deviation.title ?? "Deviation")
+                                .font(.title3.bold())
+                                .foregroundColor(.white)
+
+                            Spacer()
+
+                            if let creator = deviation.author?.username {
+                                Text("by \(creator)")
+                                    .font(.subheadline)
+                                    .foregroundColor(.gray)
+                            }
+                        }
+
+                        if !deviation.plainDescription.isEmpty {
+                            Text(deviation.plainDescription)
+                                .font(.body)
+                                .foregroundColor(.white.opacity(0.9))
+                                .textSelection(.enabled)
+                        } else {
+                            Text("No description provided.")
+                                .font(.caption)
+                                .foregroundColor(.gray)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
+                }
             }
-            .navigationTitle(deviation.title ?? "Deviation")
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle(deviation.author?.username ?? "Deviation")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
