@@ -1,5 +1,6 @@
 import SwiftUI
-import ImageIO
+import WebKit
+import AVKit
 
 struct ContentView: View {
     @EnvironmentObject var auth: AuthManager
@@ -72,22 +73,88 @@ struct LoginView: View {
     }
 }
 
-// Plays animated GIFs frame-by-frame or renders static images cleanly
+// Plays animated GIFs via WKWebView so animation never stalls as a single frame
+struct GIFWebView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.scrollView.isScrollEnabled = false
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+        <style>
+          html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+          img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block; }
+        </style>
+        </head>
+        <body>
+          <img src="\(url.absoluteString)" />
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: url.deletingLastPathComponent())
+    }
+}
+
+// Plays MP4/HLS/WebM video deviations with controls
+struct VideoDeviationPlayer: View {
+    let url: URL
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onAppear {
+                let p = AVPlayer(url: url)
+                p.isMuted = false
+                player = p
+                p.play()
+            }
+            .onDisappear {
+                player?.pause()
+                player = nil
+            }
+    }
+}
+
+// Renders images, animated GIFs, or video deviations
 struct RemoteArtworkView: View {
+    let deviation: Deviation?
     let url: URL?
     var contentMode: ContentMode = .fit
-    var animateGIF: Bool = true
+    var allowAnimation: Bool = true
+    var heightHint: CGFloat? = nil
 
-    @State private var animatedImage: UIImage?
     @State private var staticImage: UIImage?
     @State private var isLoading = true
 
+    init(deviation: Deviation? = nil, url: URL? = nil, contentMode: ContentMode = .fit, allowAnimation: Bool = true, heightHint: CGFloat? = nil) {
+        self.deviation = deviation
+        self.url = url ?? deviation?.fullImageURL ?? deviation?.bestThumbURL
+        self.contentMode = contentMode
+        self.allowAnimation = allowAnimation
+        self.heightHint = heightHint
+    }
+
     var body: some View {
         Group {
-            if let gif = animatedImage, animateGIF {
-                Image(uiImage: gif)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
+            if allowAnimation, let vidURL = deviation?.videoURL {
+                VideoDeviationPlayer(url: vidURL)
+                    .frame(height: heightHint ?? 260)
+            } else if allowAnimation, (deviation?.isGIF == true), let gifURL = url {
+                GIFWebView(url: gifURL)
+                    .frame(height: heightHint ?? 260)
             } else if let img = staticImage {
                 Image(uiImage: img)
                     .resizable()
@@ -95,13 +162,15 @@ struct RemoteArtworkView: View {
             } else if isLoading {
                 Rectangle()
                     .fill(Color(.systemGray5))
+                    .frame(height: heightHint ?? 220)
                     .overlay(ProgressView())
             } else {
                 Rectangle()
                     .fill(Color(.systemGray5))
+                    .frame(height: heightHint ?? 220)
                     .overlay(
                         Button(action: {
-                            Task { await loadMedia() }
+                            Task { await loadImage() }
                         }) {
                             VStack(spacing: 6) {
                                 Image(systemName: "arrow.clockwise")
@@ -114,24 +183,20 @@ struct RemoteArtworkView: View {
             }
         }
         .task(id: url) {
-            await loadMedia()
+            await loadImage()
         }
     }
 
-    private func loadMedia() async {
+    private func loadImage() async {
         guard let targetURL = url else {
             isLoading = false
             return
         }
         isLoading = true
 
-        let cacheKey = (targetURL.absoluteString + (animateGIF ? "_anim" : "_static")) as NSString
+        let cacheKey = targetURL.absoluteString as NSString
         if let cached = ImageCache.shared.object(forKey: cacheKey) {
-            if cached.images != nil {
-                self.animatedImage = cached
-            } else {
-                self.staticImage = cached
-            }
+            self.staticImage = cached
             self.isLoading = false
             return
         }
@@ -140,59 +205,23 @@ struct RemoteArtworkView: View {
             var req = URLRequest(url: targetURL)
             req.cachePolicy = .returnCacheDataElseLoad
             let (data, _) = try await URLSession.shared.data(for: req)
-
-            if animateGIF, let gif = Self.makeAnimatedGIF(from: data) {
-                ImageCache.shared.setObject(gif, forKey: cacheKey)
-                self.animatedImage = gif
-            } else if let decoded = UIImage(data: data) {
+            if let decoded = UIImage(data: data) {
                 ImageCache.shared.setObject(decoded, forKey: cacheKey)
                 self.staticImage = decoded
             }
         } catch {}
         self.isLoading = false
     }
-
-    private static func makeAnimatedGIF(from data: Data) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return nil
-        }
-        let count = CGImageSourceGetCount(source)
-        guard count > 1 else {
-            return UIImage(data: data)
-        }
-
-        var images: [UIImage] = []
-        var totalDuration: Double = 0
-
-        for i in 0..<count {
-            guard let cgImage = CGImageSourceCreateImageAtIndex(source, i, nil) else { continue }
-            let frameDuration = Self.frameDelay(at: i, source: source)
-            totalDuration += frameDuration
-            images.append(UIImage(cgImage: cgImage))
-        }
-
-        guard !images.isEmpty else { return nil }
-        let duration = totalDuration > 0 ? totalDuration : Double(count) * 0.08
-        return UIImage.animatedImage(with: images, duration: duration)
-    }
-
-    private static func frameDelay(at index: Int, source: CGImageSource) -> Double {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-              let gifDict = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any] else {
-            return 0.08
-        }
-        if let unclamped = gifDict[kCGImagePropertyGIFUnclampedDelayTime] as? Double, unclamped > 0.01 {
-            return unclamped
-        }
-        if let delay = gifDict[kCGImagePropertyGIFDelayTime] as? Double, delay > 0.01 {
-            return delay
-        }
-        return 0.08
-    }
 }
 
 final class ImageCache {
     static let shared = NSCache<NSString, UIImage>()
+}
+
+struct DetailSelection: Identifiable {
+    let id = UUID()
+    let items: [Deviation]
+    let startIndex: Int
 }
 
 // MARK: - Home Tab
@@ -203,7 +232,7 @@ struct HomeView: View {
     @State private var nextOffset: Int = 0
     @State private var hasMore = true
     @State private var isLoading = false
-    @State private var selectedDeviation: Deviation?
+    @State private var detailSelection: DetailSelection?
     @State private var statusBanner: String?
 
     var body: some View {
@@ -217,7 +246,7 @@ struct HomeView: View {
                             .padding(.horizontal)
                     }
 
-                    ForEach(deviations) { item in
+                    ForEach(Array(deviations.enumerated()), id: \.element.id) { index, item in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 AsyncImage(url: URL(string: item.author?.usericon ?? "")) { img in
@@ -231,7 +260,15 @@ struct HomeView: View {
                                 Text(item.author?.username ?? "Unknown")
                                     .font(.subheadline.bold())
 
-                                if item.isGIF {
+                                if item.isVideo {
+                                    Text("VIDEO")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.blue.opacity(0.25))
+                                        .foregroundColor(.blue)
+                                        .cornerRadius(4)
+                                } else if item.isGIF {
                                     Text("GIF")
                                         .font(.caption2.bold())
                                         .padding(.horizontal, 6)
@@ -264,12 +301,15 @@ struct HomeView: View {
                             .padding(.horizontal, 12)
 
                             RemoteArtworkView(
+                                deviation: item,
                                 url: item.fullImageURL ?? item.bestThumbURL,
                                 contentMode: .fit,
-                                animateGIF: true
+                                allowAnimation: true
                             )
                             .frame(maxWidth: .infinity)
-                            .onTapGesture { selectedDeviation = item }
+                            .onTapGesture {
+                                detailSelection = DetailSelection(items: deviations, startIndex: index)
+                            }
 
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.title ?? "Untitled")
@@ -314,13 +354,15 @@ struct HomeView: View {
             .task {
                 if deviations.isEmpty { await refresh() }
             }
-            .sheet(item: $selectedDeviation) { dev in
-                DeviationDetailView(
-                    deviation: dev,
-                    isFaved: favedIDs.contains(dev.deviationid) || (dev.is_favourited == true)
-                ) {
-                    Task { await toggleFavourite(dev) }
-                }
+            .sheet(item: $detailSelection) { sel in
+                DeviationPagerView(
+                    items: sel.items,
+                    startIndex: sel.startIndex,
+                    favedIDs: $favedIDs,
+                    onToggleFavourite: { dev in
+                        Task { await toggleFavourite(dev) }
+                    }
+                )
             }
         }
     }
@@ -362,14 +404,15 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Favourites Tab
+// MARK: - Favourites Tab (3 Wide + Shuffle + Swipeable Pager)
 struct FavouritesView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var favourites: [Deviation] = []
+    @State private var favedIDs: Set<String> = []
     @State private var nextOffset: Int = 0
     @State private var hasMore = true
     @State private var isLoading = false
-    @State private var selectedDeviation: Deviation?
+    @State private var detailSelection: DetailSelection?
     @State private var errorText: String?
 
     private let columns = [
@@ -389,18 +432,21 @@ struct FavouritesView: View {
                 }
 
                 LazyVGrid(columns: columns, spacing: 2) {
-                    ForEach(favourites) { item in
+                    ForEach(Array(favourites.enumerated()), id: \.element.id) { index, item in
                         GeometryReader { geo in
                             RemoteArtworkView(
+                                deviation: item,
                                 url: item.bestThumbURL ?? item.fullImageURL,
                                 contentMode: .fill,
-                                animateGIF: item.isGIF
+                                allowAnimation: false
                             )
                             .frame(width: geo.size.width, height: geo.size.width)
                             .clipped()
                         }
                         .aspectRatio(1, contentMode: .fit)
-                        .onTapGesture { selectedDeviation = item }
+                        .onTapGesture {
+                            detailSelection = DetailSelection(items: favourites, startIndex: index)
+                        }
                         .onAppear {
                             if item == favourites.last && hasMore && !isLoading {
                                 Task { await loadMore() }
@@ -425,8 +471,13 @@ struct FavouritesView: View {
             .task {
                 if favourites.isEmpty { await refresh() }
             }
-            .sheet(item: $selectedDeviation) { dev in
-                DeviationDetailView(deviation: dev, isFaved: true, onFavourite: nil)
+            .sheet(item: $detailSelection) { sel in
+                DeviationPagerView(
+                    items: sel.items,
+                    startIndex: sel.startIndex,
+                    favedIDs: $favedIDs,
+                    onToggleFavourite: nil
+                )
             }
         }
     }
@@ -508,7 +559,8 @@ struct UserGalleryView: View {
     let username: String
     @EnvironmentObject var auth: AuthManager
     @State private var deviations: [Deviation] = []
-    @State private var selectedDeviation: Deviation?
+    @State private var favedIDs: Set<String> = []
+    @State private var detailSelection: DetailSelection?
 
     private let columns = [
         GridItem(.flexible(), spacing: 2),
@@ -519,18 +571,21 @@ struct UserGalleryView: View {
     var body: some View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 2) {
-                ForEach(deviations) { item in
+                ForEach(Array(deviations.enumerated()), id: \.element.id) { index, item in
                     GeometryReader { geo in
                         RemoteArtworkView(
+                            deviation: item,
                             url: item.bestThumbURL ?? item.fullImageURL,
                             contentMode: .fill,
-                            animateGIF: item.isGIF
+                            allowAnimation: false
                         )
                         .frame(width: geo.size.width, height: geo.size.width)
                         .clipped()
                     }
                     .aspectRatio(1, contentMode: .fit)
-                    .onTapGesture { selectedDeviation = item }
+                    .onTapGesture {
+                        detailSelection = DetailSelection(items: deviations, startIndex: index)
+                    }
                 }
             }
         }
@@ -541,67 +596,93 @@ struct UserGalleryView: View {
                 deviations = res.safeResults
             } catch {}
         }
-        .sheet(item: $selectedDeviation) { dev in
-            DeviationDetailView(deviation: dev, isFaved: dev.is_favourited == true, onFavourite: nil)
+        .sheet(item: $detailSelection) { sel in
+            DeviationPagerView(
+                items: sel.items,
+                startIndex: sel.startIndex,
+                favedIDs: $favedIDs,
+                onToggleFavourite: nil
+            )
         }
     }
 }
 
-// MARK: - Fullscreen Viewer + Description
-struct DeviationDetailView: View {
-    let deviation: Deviation
-    let isFaved: Bool
-    let onFavourite: (() -> Void)?
+// MARK: - Swipeable Viewer (Scroll through Favourites / Feed without closing)
+struct DeviationPagerView: View {
+    let items: [Deviation]
+    @State var currentIndex: Int
+    @Binding var favedIDs: Set<String>
+    let onToggleFavourite: ((Deviation) -> Void)?
     @Environment(\.dismiss) var dismiss
+
+    init(items: [Deviation], startIndex: Int, favedIDs: Binding<Set<String>>, onToggleFavourite: ((Deviation) -> Void)?) {
+        self.items = items
+        self._currentIndex = State(initialValue: max(0, min(startIndex, max(0, items.count - 1))))
+        self._favedIDs = favedIDs
+        self.onToggleFavourite = onToggleFavourite
+    }
+
+    private var activeItem: Deviation? {
+        guard items.indices.contains(currentIndex) else { return nil }
+        return items[currentIndex]
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    RemoteArtworkView(
-                        url: deviation.fullImageURL ?? deviation.bestThumbURL,
-                        contentMode: .fit,
-                        animateGIF: true
-                    )
-                    .frame(maxWidth: .infinity)
+            TabView(selection: $currentIndex) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, dev in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            RemoteArtworkView(
+                                deviation: dev,
+                                url: dev.fullImageURL ?? dev.bestThumbURL,
+                                contentMode: .fit,
+                                allowAnimation: true
+                            )
+                            .frame(maxWidth: .infinity)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(deviation.title ?? "Deviation")
-                                .font(.title3.bold())
-                                .foregroundColor(.white)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(dev.title ?? "Deviation")
+                                        .font(.title3.bold())
+                                        .foregroundColor(.white)
 
-                            Spacer()
+                                    Spacer()
 
-                            if let creator = deviation.author?.username {
-                                Text("by \(creator)")
-                                    .font(.subheadline)
-                                    .foregroundColor(.gray)
+                                    if let creator = dev.author?.username {
+                                        Text("by \(creator)")
+                                            .font(.subheadline)
+                                            .foregroundColor(.gray)
+                                    }
+                                }
+
+                                if !dev.plainDescription.isEmpty {
+                                    Text(dev.plainDescription)
+                                        .font(.body)
+                                        .foregroundColor(.white.opacity(0.9))
+                                        .textSelection(.enabled)
+                                } else {
+                                    Text("No description provided.")
+                                        .font(.caption)
+                                        .foregroundColor(.gray)
+                                }
                             }
-                        }
-
-                        if !deviation.plainDescription.isEmpty {
-                            Text(deviation.plainDescription)
-                                .font(.body)
-                                .foregroundColor(.white.opacity(0.9))
-                                .textSelection(.enabled)
-                        } else {
-                            Text("No description provided.")
-                                .font(.caption)
-                                .foregroundColor(.gray)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 32)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .tag(index)
                 }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
             .background(Color.black.ignoresSafeArea())
-            .navigationTitle(deviation.author?.username ?? "Deviation")
+            .navigationTitle("\(currentIndex + 1) / \(items.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if let action = onFavourite {
-                        Button(action: action) {
+                    if let action = onToggleFavourite, let dev = activeItem {
+                        let isFaved = favedIDs.contains(dev.deviationid) || (dev.is_favourited == true)
+                        Button(action: { action(dev) }) {
                             Image(systemName: isFaved ? "star.fill" : "star")
                                 .foregroundColor(isFaved ? .yellow : .white)
                         }
