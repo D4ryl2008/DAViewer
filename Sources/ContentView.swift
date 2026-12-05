@@ -260,13 +260,20 @@ struct DeviationCardView: View {
     let onOpenAuthor: (String) -> Void
     @EnvironmentObject var auth: AuthManager
     @State private var fetchedDescription: String?
+    @State private var isLoadingDescription = false
     @State private var isExpanded = false
 
     private var displayDescription: String {
         if !item.plainDescription.isEmpty {
             return item.plainDescription
         }
-        return fetchedDescription ?? ""
+        if let fetched = fetchedDescription, !fetched.isEmpty {
+            return fetched
+        }
+        if let title = item.title, !title.isEmpty {
+            return title
+        }
+        return ""
     }
 
     private var needsExpandToggle: Bool {
@@ -378,10 +385,18 @@ struct DeviationCardView: View {
                         }
                         .padding(.top, 2)
                     }
-                } else if fullDescription {
-                    Text("No description provided.")
-                        .font(.caption)
+                } else if isLoadingDescription {
+                    Text("Loading description...")
+                        .font(.caption2)
                         .foregroundColor(.secondary)
+                } else {
+                    Button(action: {
+                        Task { await loadDescriptionIfNeeded(force: true) }
+                    }) {
+                        Text("Retry description")
+                            .font(.caption.bold())
+                            .foregroundColor(.green)
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -391,9 +406,23 @@ struct DeviationCardView: View {
         .cornerRadius(12)
         .padding(.horizontal, 8)
         .task(id: item.deviationid) {
-            if item.plainDescription.isEmpty && fetchedDescription == nil {
-                fetchedDescription = await DeviantArtAPI.fetchDeviationDescription(deviationId: item.deviationid, auth: auth)
-            }
+            await loadDescriptionIfNeeded(force: false)
+        }
+    }
+
+    private func loadDescriptionIfNeeded(force: Bool) async {
+        guard item.plainDescription.isEmpty else { return }
+        if !force && fetchedDescription != nil { return }
+        guard !isLoadingDescription else { return }
+
+        isLoadingDescription = true
+        defer { isLoadingDescription = false }
+
+        let result = await DeviantArtAPI.fetchDeviationDescription(deviationId: item.deviationid, auth: auth)
+        if !result.isEmpty {
+            fetchedDescription = result
+        } else if force {
+            fetchedDescription = ""
         }
     }
 }
@@ -613,16 +642,14 @@ struct FavouritesView: View {
 
         mergeIntoArchive(chronologicalFavourites)
 
-        // Walk forward through sequential pages so older saves enter the pool
         var pagesFetched = 0
-        while hasMore && pagesFetched < 30 {
+        while hasMore && pagesFetched < 20 {
             let loaded = await appendNextPage()
             pagesFetched += 1
             if loaded == 0 { break }
         }
 
-        // Also sample deeper offsets so year-old+ favourites are reached even on large accounts
-        let deepOffsets = [300, 600, 1000, 1500, 2200, 3000].shuffled().prefix(4)
+        let deepOffsets = [300, 600, 1000, 1500, 2200, 3000].shuffled().prefix(3)
         for offset in deepOffsets {
             do {
                 let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: offset)
@@ -685,7 +712,7 @@ struct FavouritesView: View {
     }
 }
 
-// MARK: - Vertical Similar Feed (Thumb goes up to browse similar posts)
+// MARK: - Vertical Similar Feed (Scroll/swipe down to browse similar & related posts)
 struct SimilarFeedView: View {
     let seedDeviation: Deviation
     @Binding var favedIDs: Set<String>
@@ -694,14 +721,30 @@ struct SimilarFeedView: View {
 
     @State private var items: [Deviation] = []
     @State private var nextOffset: Int = 0
+    @State private var fallbackOffset: Int = 0
     @State private var hasMore = true
     @State private var isLoadingMore = false
+    @State private var similarError: String?
     @State private var selectedUser: SelectedUser?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 16) {
+                    if let similarError {
+                        VStack(spacing: 6) {
+                            Text(similarError)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                            Button("Load More Posts") {
+                                Task { await loadMoreSimilar(forceRetry: true) }
+                            }
+                            .font(.caption.bold())
+                            .foregroundColor(.green)
+                        }
+                        .padding(.horizontal)
+                    }
+
                     ForEach(items) { item in
                         DeviationCardView(
                             item: item,
@@ -715,8 +758,8 @@ struct SimilarFeedView: View {
                             }
                         )
                         .onAppear {
-                            if item == items.last && hasMore && !isLoadingMore {
-                                Task { await loadMoreSimilar() }
+                            if item == items.last && !isLoadingMore {
+                                Task { await loadMoreSimilar(forceRetry: false) }
                             }
                         }
                     }
@@ -724,6 +767,13 @@ struct SimilarFeedView: View {
                     if isLoadingMore {
                         ProgressView()
                             .padding()
+                    } else {
+                        Button("Load More Posts") {
+                            Task { await loadMoreSimilar(forceRetry: true) }
+                        }
+                        .font(.subheadline.bold())
+                        .foregroundColor(.green)
+                        .padding()
                     }
                 }
                 .padding(.vertical, 10)
@@ -738,7 +788,7 @@ struct SimilarFeedView: View {
             .task {
                 if items.isEmpty {
                     items = [seedDeviation]
-                    await loadMoreSimilar()
+                    await loadMoreSimilar(forceRetry: true)
                 }
             }
             .sheet(item: $selectedUser) { target in
@@ -754,21 +804,66 @@ struct SimilarFeedView: View {
         } catch {}
     }
 
-    private func loadMoreSimilar() async {
+    private func loadMoreSimilar(forceRetry: Bool) async {
+        guard !isLoadingMore else { return }
+        if forceRetry {
+            hasMore = true
+            similarError = nil
+        }
         isLoadingMore = true
         defer { isLoadingMore = false }
-        do {
-            let res = try await DeviantArtAPI.fetchSimilarDeviations(
-                seed: seedDeviation,
-                auth: auth,
-                offset: nextOffset
-            )
-            let existing = Set(items.map { $0.deviationid })
-            let fresh = res.safeResults.filter { !existing.contains($0.deviationid) }
-            items.append(contentsOf: fresh)
-            nextOffset = res.next_offset ?? (nextOffset + 20)
-            hasMore = res.has_more ?? false
-        } catch {}
+
+        let existing = Set(items.map { $0.deviationid })
+        var addedCount = 0
+
+        if hasMore {
+            do {
+                let res = try await DeviantArtAPI.fetchSimilarDeviations(
+                    seed: seedDeviation,
+                    auth: auth,
+                    offset: nextOffset
+                )
+                let fresh = res.safeResults.filter { !existing.contains($0.deviationid) }
+                items.append(contentsOf: fresh)
+                nextOffset = res.next_offset ?? (nextOffset + 20)
+                hasMore = res.has_more ?? (!fresh.isEmpty)
+                addedCount += fresh.count
+            } catch {
+                hasMore = false
+            }
+        }
+
+        // Fallback so swiping/scrolling still brings up more posts if similar endpoint stops
+        if addedCount == 0 {
+            do {
+                if let authorName = seedDeviation.author?.username, !authorName.isEmpty {
+                    let galleryRes = try await DeviantArtAPI.fetchUserGallery(username: authorName, auth: auth)
+                    let currentIDs = Set(items.map { $0.deviationid })
+                    let authorMore = galleryRes.safeResults.filter { !currentIDs.contains($0.deviationid) }
+                    if !authorMore.isEmpty {
+                        items.append(contentsOf: authorMore)
+                        addedCount += authorMore.count
+                    }
+                }
+            } catch {}
+        }
+
+        if addedCount == 0 {
+            do {
+                let faveRes = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: fallbackOffset)
+                let currentIDs = Set(items.map { $0.deviationid })
+                let faveMore = faveRes.safeResults.filter { !currentIDs.contains($0.deviationid) }
+                if !faveMore.isEmpty {
+                    items.append(contentsOf: faveMore)
+                    fallbackOffset = faveRes.next_offset ?? (fallbackOffset + 24)
+                    addedCount += faveMore.count
+                }
+            } catch {}
+        }
+
+        if addedCount == 0 && items.count <= 1 {
+            similarError = "No extra posts loaded right now."
+        }
     }
 }
 
