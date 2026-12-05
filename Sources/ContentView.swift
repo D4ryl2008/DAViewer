@@ -627,7 +627,7 @@ struct SimilarFeedView: View {
         defer { isLoadingMore = false }
         do {
             let res = try await DeviantArtAPI.fetchSimilarDeviations(
-                seedDeviationId: seedDeviation.deviationid,
+                seed: seedDeviation,
                 auth: auth,
                 offset: nextOffset
             )
