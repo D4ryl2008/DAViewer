@@ -2,6 +2,16 @@ import Foundation
 
 class DeviantArtAPI {
     static let baseURL = "https://www.deviantart.com/api/v1/oauth2"
+    private static var cachedUsername: String?
+
+    static func getUsername(auth: AuthManager) async throws -> String {
+        if let cached = cachedUsername, !cached.isEmpty {
+            return cached
+        }
+        let me: DAUser = try await request(endpoint: "/user/whoami", queryItems: [], auth: auth)
+        cachedUsername = me.username
+        return me.username
+    }
 
     static func fetchHomeFeed(auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
         async let homeReq: DeviationListResponse = request(
@@ -24,7 +34,7 @@ class DeviantArtAPI {
         )
 
         let (home, watched) = try await (homeReq, watchReq)
-        var combined = home.results + watched.results
+        var combined = home.safeResults + watched.safeResults
         combined.shuffle()
 
         var seen = Set<String>()
@@ -38,21 +48,32 @@ class DeviantArtAPI {
     }
 
     static func fetchFavourites(auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
+        let username = try await getUsername(auth: auth)
         return try await request(
             endpoint: "/collections/all",
             queryItems: [
+                URLQueryItem(name: "username", value: username),
                 URLQueryItem(name: "offset", value: "\(offset)"),
-                URLQueryItem(name: "limit", value: "30"),
+                URLQueryItem(name: "limit", value: "24"),
                 URLQueryItem(name: "mature_content", value: "true")
             ],
             auth: auth
         )
     }
 
-    static func fetchWatchedDeviants(auth: AuthManager, offset: Int = 0) async throws -> FriendsResponse {
-        let me: DAUser = try await request(endpoint: "/user/whoami", queryItems: [], auth: auth)
+    static func favouriteDeviation(deviationId: String, auth: AuthManager) async throws -> FaveResponse {
         return try await request(
-            endpoint: "/user/friends/\(me.username)",
+            endpoint: "/collections/fave/\(deviationId)",
+            queryItems: [],
+            auth: auth,
+            method: "POST"
+        )
+    }
+
+    static func fetchWatchedDeviants(auth: AuthManager, offset: Int = 0) async throws -> FriendsResponse {
+        let username = try await getUsername(auth: auth)
+        return try await request(
+            endpoint: "/user/friends/\(username)",
             queryItems: [
                 URLQueryItem(name: "offset", value: "\(offset)"),
                 URLQueryItem(name: "limit", value: "50")
@@ -78,6 +99,7 @@ class DeviantArtAPI {
         endpoint: String,
         queryItems: [URLQueryItem],
         auth: AuthManager,
+        method: String = "GET",
         isRetry: Bool = false
     ) async throws -> T {
         guard let token = await auth.accessToken else {
@@ -90,6 +112,7 @@ class DeviantArtAPI {
         }
 
         var request = URLRequest(url: components.url!)
+        request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -97,7 +120,7 @@ class DeviantArtAPI {
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 401, !isRetry {
             let refreshed = await auth.refreshAccessToken()
             if refreshed {
-                return try await self.request(endpoint: endpoint, queryItems: queryItems, auth: auth, isRetry: true)
+                return try await self.request(endpoint: endpoint, queryItems: queryItems, auth: auth, method: method, isRetry: true)
             } else {
                 await auth.logout()
                 throw URLError(.userAuthenticationRequired)
