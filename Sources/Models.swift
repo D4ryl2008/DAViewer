@@ -21,6 +21,11 @@ struct DeviationPrice: Codable, Hashable {
     let currency: String?
 }
 
+struct DeviationTierAccess: Codable, Hashable {
+    let tier_id: String?
+    let name: String?
+}
+
 struct Deviation: Codable, Identifiable, Hashable {
     let deviationid: String
     let title: String?
@@ -33,6 +38,7 @@ struct Deviation: Codable, Identifiable, Hashable {
     let is_purchasable: Bool?
     let is_locked: Bool?
     let price: DeviationPrice?
+    let tier_access: DeviationTierAccess?
     let author: DAUser?
     let content: DeviationMedia?
     let preview: DeviationMedia?
@@ -45,14 +51,48 @@ struct Deviation: Codable, Identifiable, Hashable {
         if is_locked == true || is_purchasable == true {
             return true
         }
+        if tier_access != nil {
+            return true
+        }
         if let amount = price?.amount, amount > 0 {
             return true
         }
-        let lowerTitle = (title ?? "").lowercased()
-        let lowerURL = (url ?? "").lowercased()
-        if lowerTitle.contains("paid") || lowerTitle.contains("exclusive") || lowerURL.contains("/tier/") {
+
+        let allText = [
+            title,
+            url,
+            excerpt,
+            description,
+            category,
+            content?.src,
+            preview?.src
+        ]
+        .compactMap { $0?.lowercased() }
+        .joined(separator: " ")
+
+        let paidKeywords = [
+            "paid",
+            "tier",
+            "tiers",
+            "exclusive",
+            "subscription",
+            "subscribers",
+            "patrons",
+            "patreon",
+            "premium",
+            "members only",
+            "member only",
+            "unlock"
+        ]
+
+        if paidKeywords.contains(where: { allText.contains($0) }) {
             return true
         }
+
+        if let u = url?.lowercased(), u.contains("/tier/") || u.contains("/premium/") || u.contains("/subscription/") {
+            return true
+        }
+
         return false
     }
 
@@ -60,6 +100,9 @@ struct Deviation: Codable, Identifiable, Hashable {
         if let amount = price?.amount, amount > 0 {
             let cur = price?.currency ?? "$"
             return "PAID (\(cur)\(String(format: "%.2f", amount)))"
+        }
+        if let tierName = tier_access?.name, !tierName.isEmpty {
+            return tierName.uppercased()
         }
         return "PAID"
     }
