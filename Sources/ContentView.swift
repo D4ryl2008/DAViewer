@@ -228,7 +228,7 @@ final class ImageCache {
     static let shared = NSCache<NSString, UIImage>()
 }
 
-// Reusable feed post card with clickable creator name, favourite star, and full story/description support
+// Reusable feed post card with padlock badge for paid posts, clickable creator name, and full descriptions
 struct DeviationCardView: View {
     let item: Deviation
     let isFaved: Bool
@@ -268,6 +268,16 @@ struct DeviationCardView: View {
                         .font(.subheadline.bold())
                 }
 
+                if item.isPaidOrLocked {
+                    Label(item.lockBadgeText, systemImage: "lock.fill")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.25))
+                        .foregroundColor(.orange)
+                        .cornerRadius(4)
+                }
+
                 if item.isVideo {
                     Text("VIDEO")
                         .font(.caption2.bold())
@@ -305,13 +315,32 @@ struct DeviationCardView: View {
             }
             .padding(.horizontal, 12)
 
-            RemoteArtworkView(
-                deviation: item,
-                url: item.fullImageURL ?? item.bestThumbURL,
-                contentMode: .fit,
-                allowAnimation: true
-            )
-            .frame(maxWidth: .infinity)
+            ZStack(alignment: .topTrailing) {
+                RemoteArtworkView(
+                    deviation: item,
+                    url: item.fullImageURL ?? item.bestThumbURL,
+                    contentMode: .fit,
+                    allowAnimation: !item.isPaidOrLocked
+                )
+                .frame(maxWidth: .infinity)
+
+                if item.isPaidOrLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.caption.bold())
+                        .foregroundColor(.white)
+                        .padding(7)
+                        .background(Color.black.opacity(0.75))
+                        .clipShape(Circle())
+                        .padding(8)
+                }
+            }
+
+            if item.isPaidOrLocked {
+                Text("Paid / tier-locked deviation — full preview may be restricted on DeviantArt.")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .padding(.horizontal, 12)
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.title ?? "Untitled")
@@ -475,17 +504,29 @@ struct FavouritesView: View {
 
                 LazyVGrid(columns: columns, spacing: 2) {
                     ForEach(favourites) { item in
-                        GeometryReader { geo in
-                            RemoteArtworkView(
-                                deviation: item,
-                                url: item.bestThumbURL ?? item.fullImageURL,
-                                contentMode: .fill,
-                                allowAnimation: false
-                            )
-                            .frame(width: geo.size.width, height: geo.size.width)
-                            .clipped()
+                        ZStack(alignment: .topTrailing) {
+                            GeometryReader { geo in
+                                RemoteArtworkView(
+                                    deviation: item,
+                                    url: item.bestThumbURL ?? item.fullImageURL,
+                                    contentMode: .fill,
+                                    allowAnimation: false
+                                )
+                                .frame(width: geo.size.width, height: geo.size.width)
+                                .clipped()
+                            }
+                            .aspectRatio(1, contentMode: .fit)
+
+                            if item.isPaidOrLocked {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(.white)
+                                    .padding(5)
+                                    .background(Color.black.opacity(0.75))
+                                    .clipShape(Circle())
+                                    .padding(4)
+                            }
                         }
-                        .aspectRatio(1, contentMode: .fit)
                         .onTapGesture {
                             similarLaunch = SimilarFeedLaunch(seedDeviation: item)
                         }
@@ -715,17 +756,29 @@ struct UserGalleryView: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(deviations) { item in
-                    GeometryReader { geo in
-                        RemoteArtworkView(
-                            deviation: item,
-                            url: item.bestThumbURL ?? item.fullImageURL,
-                            contentMode: .fill,
-                            allowAnimation: false
-                        )
-                        .frame(width: geo.size.width, height: geo.size.width)
-                        .clipped()
+                    ZStack(alignment: .topTrailing) {
+                        GeometryReader { geo in
+                            RemoteArtworkView(
+                                deviation: item,
+                                url: item.bestThumbURL ?? item.fullImageURL,
+                                contentMode: .fill,
+                                allowAnimation: false
+                            )
+                            .frame(width: geo.size.width, height: geo.size.width)
+                            .clipped()
+                        }
+                        .aspectRatio(1, contentMode: .fit)
+
+                        if item.isPaidOrLocked {
+                            Image(systemName: "lock.fill")
+                                .font(.caption2.bold())
+                                .foregroundColor(.white)
+                                .padding(5)
+                                .background(Color.black.opacity(0.75))
+                                .clipShape(Circle())
+                                .padding(4)
+                        }
                     }
-                    .aspectRatio(1, contentMode: .fit)
                     .onTapGesture {
                         similarLaunch = SimilarFeedLaunch(seedDeviation: item)
                     }
