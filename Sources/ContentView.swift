@@ -13,12 +13,43 @@ struct SimilarFeedLaunch: Identifiable {
 }
 
 private enum SessionHelper {
+    static func resolveToken(manualToken: String?, auth: AuthManager) -> String? {
+        if let m = manualToken, !m.isEmpty {
+            return m
+        }
+        if let ud = UserDefaults.standard.string(forKey: "da_access_token"), !ud.isEmpty {
+            return ud
+        }
+        if let udAlt = UserDefaults.standard.string(forKey: "access_token"), !udAlt.isEmpty {
+            return udAlt
+        }
+
+        let mirror = Mirror(reflecting: auth)
+        for child in mirror.children {
+            if let key = child.label?.lowercased(),
+               (key.contains("token") || key.contains("access") || key.contains("session")),
+               let str = child.value as? String,
+               !str.isEmpty {
+                return str
+            }
+            if let nested = child.value as? AnyObject {
+                let subMirror = Mirror(reflecting: nested)
+                for subChild in subMirror.children {
+                    if let key = subChild.label?.lowercased(),
+                       (key.contains("token") || key.contains("access") || key.contains("session")),
+                       let str = subChild.value as? String,
+                       !str.isEmpty {
+                        return str
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     static func performData(for url: URL, auth: AuthManager) async throws -> Data {
         let (data, response) = try await URLSession.shared.data(from: url)
         if let http = response as? HTTPURLResponse, (401...403).contains(http.statusCode) {
-            await MainActor.run {
-                auth.logout()
-            }
             throw URLError(.userAuthenticationRequired)
         }
         return data
@@ -636,6 +667,7 @@ struct HomeView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Logout") {
                         UserDefaults.standard.removeObject(forKey: "da_access_token")
+                        UserDefaults.standard.removeObject(forKey: "access_token")
                         manualToken = nil
                         auth.logout()
                     }
@@ -681,8 +713,7 @@ struct HomeView: View {
     }
 
     private func fetchDeviationsPage(endpoint: String, offset: Int) async throws -> DeviationListResponse {
-        let token = manualToken ?? ""
-        guard !token.isEmpty else {
+        guard let token = SessionHelper.resolveToken(manualToken: manualToken, auth: auth) else {
             throw URLError(.userAuthenticationRequired)
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/\(endpoint)")!
@@ -878,8 +909,7 @@ struct FavouritesView: View {
     }
 
     private func fetchFavouritesPage(offset: Int) async throws -> DeviationListResponse {
-        let token = manualToken ?? ""
-        guard !token.isEmpty else {
+        guard let token = SessionHelper.resolveToken(manualToken: manualToken, auth: auth) else {
             throw URLError(.userAuthenticationRequired)
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/collections/all")!
@@ -978,8 +1008,7 @@ struct WatchedDeviantsView: View {
     }
 
     private func loadFriends() async -> [FriendEntry] {
-        let token = manualToken ?? ""
-        guard !token.isEmpty else {
+        guard let token = SessionHelper.resolveToken(manualToken: manualToken, auth: auth) else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/user/friends")!
@@ -1070,8 +1099,7 @@ struct UserGalleryView: View {
     }
 
     private func loadGallery() async -> [Deviation] {
-        let token = manualToken ?? ""
-        guard !token.isEmpty else {
+        guard let token = SessionHelper.resolveToken(manualToken: manualToken, auth: auth) else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/gallery/all")!
