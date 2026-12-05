@@ -1,7 +1,6 @@
 import SwiftUI
 import WebKit
 import AVKit
-import SafariServices
 
 struct SelectedUser: Identifiable {
     let id = UUID()
@@ -13,57 +12,7 @@ struct SimilarFeedLaunch: Identifiable {
     let seedDeviation: Deviation
 }
 
-private enum SessionTokenResolver {
-    static func token(from auth: AuthManager) -> String? {
-        if let udToken = UserDefaults.standard.string(forKey: "da_access_token"), !udToken.isEmpty {
-            return udToken
-        }
-        if let udAlt = UserDefaults.standard.string(forKey: "access_token"), !udAlt.isEmpty {
-            return udAlt
-        }
-
-        let mirror = Mirror(reflecting: auth)
-        for child in mirror.children {
-            if let key = child.label?.lowercased(),
-               (key.contains("token") || key.contains("access") || key.contains("session")),
-               let str = child.value as? String,
-               !str.isEmpty {
-                return str
-            }
-        }
-        for child in mirror.children {
-            if let nested = child.value as? AnyObject {
-                let subMirror = Mirror(reflecting: nested)
-                for subChild in subMirror.children {
-                    if let key = subChild.label?.lowercased(),
-                       (key.contains("token") || key.contains("access")),
-                       let str = subChild.value as? String,
-                       !str.isEmpty {
-                        return str
-                    }
-                }
-            }
-        }
-        return nil
-    }
-
-    static func storeToken(_ token: String, on auth: AuthManager) {
-        UserDefaults.standard.set(token, forKey: "da_access_token")
-        UserDefaults.standard.set(token, forKey: "access_token")
-
-        let mirror = Mirror(reflecting: auth)
-        for child in mirror.children {
-            if let label = child.label {
-                let cleanKey = label.hasPrefix("_") ? String(label.dropFirst()) : label
-                if cleanKey.lowercased().contains("token") || cleanKey.lowercased().contains("access") {
-                    if let pub = child.value as? Published<String> {
-                        _ = pub
-                    }
-                }
-            }
-        }
-    }
-
+private enum SessionHelper {
     static func performData(for url: URL, auth: AuthManager) async throws -> Data {
         let (data, response) = try await URLSession.shared.data(from: url)
         if let http = response as? HTTPURLResponse, (401...403).contains(http.statusCode) {
@@ -81,7 +30,7 @@ struct ContentView: View {
     @State private var manualToken: String? = UserDefaults.standard.string(forKey: "da_access_token")
 
     private var isSignedIn: Bool {
-        auth.isAuthenticated || (manualToken?.isEmpty == false)
+        auth.isAuthenticated || !(manualToken?.isEmpty ?? true)
     }
 
     var body: some View {
@@ -108,11 +57,6 @@ struct ContentView: View {
                 LoginView(manualToken: $manualToken)
             }
         }
-        .onChange(of: auth.isAuthenticated) { _, authed in
-            if !authed && manualToken == nil {
-                manualToken = UserDefaults.standard.string(forKey: "da_access_token")
-            }
-        }
     }
 }
 
@@ -120,8 +64,8 @@ struct LoginView: View {
     @EnvironmentObject var auth: AuthManager
     @Binding var manualToken: String?
     @State private var showFallbackBrowser = false
-    @State private var tokenInput = ""
     @State private var showPasteTokenSheet = false
+    @State private var tokenInput = ""
     @State private var localError: String?
 
     var body: some View {
@@ -167,7 +111,7 @@ struct LoginView: View {
                 Button(action: {
                     showFallbackBrowser = true
                 }) {
-                    Text("Open DeviantArt Login Page (LiveContainer Fix)")
+                    Text("Open DeviantArt Login Page")
                         .font(.subheadline.bold())
                         .foregroundColor(.green)
                         .frame(maxWidth: .infinity)
@@ -195,7 +139,7 @@ struct LoginView: View {
         .sheet(isPresented: $showFallbackBrowser) {
             DeviantArtWebLoginSheet(
                 onTokenCaptured: { token in
-                    SessionTokenResolver.storeToken(token, on: auth)
+                    UserDefaults.standard.set(token, forKey: "da_access_token")
                     manualToken = token
                     showFallbackBrowser = false
                 },
@@ -216,7 +160,7 @@ struct LoginView: View {
                         Button("Save Token & Continue") {
                             let cleaned = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !cleaned.isEmpty else { return }
-                            SessionTokenResolver.storeToken(cleaned, on: auth)
+                            UserDefaults.standard.set(cleaned, forKey: "da_access_token")
                             manualToken = cleaned
                             showPasteTokenSheet = false
                         }
@@ -292,18 +236,18 @@ private struct OAuthCaptureWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if let targetURL = navigationAction.request.url {
-                if let token = Self.extractToken(from: targetURL) {
-                    onTokenCaptured(token)
-                    decisionHandler(.cancel)
-                    return
-                }
+            if let targetURL = navigationAction.request.url,
+               let token = Self.extractToken(from: targetURL) {
+                onTokenCaptured(token)
+                decisionHandler(.cancel)
+                return
             }
             decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if let currentURL = webView.url, let token = Self.extractToken(from: currentURL) {
+            if let currentURL = webView.url,
+               let token = Self.extractToken(from: currentURL) {
                 onTokenCaptured(token)
             }
         }
@@ -692,7 +636,6 @@ struct HomeView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Logout") {
                         UserDefaults.standard.removeObject(forKey: "da_access_token")
-                        UserDefaults.standard.removeObject(forKey: "access_token")
                         manualToken = nil
                         auth.logout()
                     }
@@ -738,8 +681,8 @@ struct HomeView: View {
     }
 
     private func fetchDeviationsPage(endpoint: String, offset: Int) async throws -> DeviationListResponse {
-        let token = manualToken ?? SessionTokenResolver.token(from: auth)
-        guard let token, !token.isEmpty else {
+        let token = manualToken ?? ""
+        guard !token.isEmpty else {
             throw URLError(.userAuthenticationRequired)
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/\(endpoint)")!
@@ -749,7 +692,7 @@ struct HomeView: View {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "mature_content", value: "true")
         ]
-        let data = try await SessionTokenResolver.performData(for: comps.url!, auth: auth)
+        let data = try await SessionHelper.performData(for: comps.url!, auth: auth)
         return try JSONDecoder().decode(DeviationListResponse.self, from: data)
     }
 }
@@ -935,8 +878,8 @@ struct FavouritesView: View {
     }
 
     private func fetchFavouritesPage(offset: Int) async throws -> DeviationListResponse {
-        let token = manualToken ?? SessionTokenResolver.token(from: auth)
-        guard let token, !token.isEmpty else {
+        let token = manualToken ?? ""
+        guard !token.isEmpty else {
             throw URLError(.userAuthenticationRequired)
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/collections/all")!
@@ -946,7 +889,7 @@ struct FavouritesView: View {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "mature_content", value: "true")
         ]
-        let data = try await SessionTokenResolver.performData(for: comps.url!, auth: auth)
+        let data = try await SessionHelper.performData(for: comps.url!, auth: auth)
         return try JSONDecoder().decode(DeviationListResponse.self, from: data)
     }
 }
@@ -1035,8 +978,8 @@ struct WatchedDeviantsView: View {
     }
 
     private func loadFriends() async -> [FriendEntry] {
-        let token = manualToken ?? SessionTokenResolver.token(from: auth)
-        guard let token, !token.isEmpty else {
+        let token = manualToken ?? ""
+        guard !token.isEmpty else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/user/friends")!
@@ -1044,7 +987,7 @@ struct WatchedDeviantsView: View {
             URLQueryItem(name: "access_token", value: token),
             URLQueryItem(name: "limit", value: "50")
         ]
-        guard let data = try? await SessionTokenResolver.performData(for: comps.url!, auth: auth),
+        guard let data = try? await SessionHelper.performData(for: comps.url!, auth: auth),
               let res = try? JSONDecoder().decode(FriendsResponse.self, from: data) else {
             return []
         }
@@ -1127,8 +1070,8 @@ struct UserGalleryView: View {
     }
 
     private func loadGallery() async -> [Deviation] {
-        let token = manualToken ?? SessionTokenResolver.token(from: auth)
-        guard let token, !token.isEmpty else {
+        let token = manualToken ?? ""
+        guard !token.isEmpty else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/gallery/all")!
@@ -1138,7 +1081,7 @@ struct UserGalleryView: View {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "mature_content", value: "true")
         ]
-        guard let data = try? await SessionTokenResolver.performData(for: comps.url!, auth: auth),
+        guard let data = try? await SessionHelper.performData(for: comps.url!, auth: auth),
               let res = try? JSONDecoder().decode(DeviationListResponse.self, from: data) else {
             return []
         }
