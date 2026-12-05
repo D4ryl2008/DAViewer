@@ -71,19 +71,99 @@ struct LoginView: View {
     }
 }
 
-// MARK: - Home Tab (Recommended + Watched Feed)
+// Reliable image view that avoids stuck low-res AsyncImage states
+struct RemoteArtworkView: View {
+    let url: URL?
+    var contentMode: ContentMode = .fit
+    @State private var uiImage: UIImage?
+    @State private var isLoading = true
+    @State private var retryCount = 0
+
+    var body: some View {
+        Group {
+            if let img = uiImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else if isLoading {
+                Rectangle()
+                    .fill(Color(.systemGray5))
+                    .overlay(ProgressView())
+            } else {
+                Rectangle()
+                    .fill(Color(.systemGray5))
+                    .overlay(
+                        Button(action: {
+                            retryCount += 1
+                            Task { await loadImage() }
+                        }) {
+                            VStack(spacing: 6) {
+                                Image(systemName: "arrow.clockwise")
+                                Text("Retry")
+                                    .font(.caption)
+                            }
+                            .foregroundColor(.secondary)
+                        }
+                    )
+            }
+        }
+        .task(id: url) {
+            await loadImage()
+        }
+    }
+
+    private func loadImage() async {
+        guard let targetURL = url else {
+            isLoading = false
+            return
+        }
+        isLoading = true
+        let cacheKey = targetURL.absoluteString as NSString
+        if let cached = ImageCache.shared.object(forKey: cacheKey) {
+            self.uiImage = cached
+            self.isLoading = false
+            return
+        }
+
+        do {
+            var req = URLRequest(url: targetURL)
+            req.cachePolicy = .returnCacheDataElseLoad
+            let (data, _) = try await URLSession.shared.data(for: req)
+            if let decoded = UIImage(data: data) {
+                ImageCache.shared.setObject(decoded, forKey: cacheKey)
+                self.uiImage = decoded
+            }
+        } catch {}
+        self.isLoading = false
+    }
+}
+
+final class ImageCache {
+    static let shared = NSCache<NSString, UIImage>()
+}
+
+// MARK: - Home Tab (Recommended + Watched Feed + Favourite Button)
 struct HomeView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var deviations: [Deviation] = []
+    @State private var favedIDs: Set<String> = []
     @State private var nextOffset: Int = 0
     @State private var hasMore = true
     @State private var isLoading = false
     @State private var selectedDeviation: Deviation?
+    @State private var statusBanner: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 16) {
+                    if let banner = statusBanner {
+                        Text(banner)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .padding(.horizontal)
+                    }
+
                     ForEach(deviations) { item in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
@@ -108,29 +188,21 @@ struct HomeView: View {
                                         .background(Color.red.opacity(0.8))
                                         .cornerRadius(4)
                                 }
+
+                                Button(action: {
+                                    Task { await toggleFavourite(item) }
+                                }) {
+                                    let isFaved = favedIDs.contains(item.deviationid) || (item.is_favourited == true)
+                                    Image(systemName: isFaved ? "star.fill" : "star")
+                                        .foregroundColor(isFaved ? .yellow : .gray)
+                                        .font(.title3)
+                                }
                             }
                             .padding(.horizontal, 12)
 
-                            AsyncImage(url: item.bestThumbURL) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(maxWidth: .infinity)
-                                case .failure:
-                                    Rectangle()
-                                        .fill(Color.gray.opacity(0.2))
-                                        .frame(height: 240)
-                                        .overlay(Image(systemName: "photo").foregroundColor(.gray))
-                                default:
-                                    Rectangle()
-                                        .fill(Color.gray.opacity(0.15))
-                                        .frame(height: 240)
-                                        .overlay(ProgressView())
-                                }
-                            }
-                            .onTapGesture { selectedDeviation = item }
+                            RemoteArtworkView(url: item.fullImageURL ?? item.bestThumbURL, contentMode: .fit)
+                                .frame(maxWidth: .infinity)
+                                .onTapGesture { selectedDeviation = item }
 
                             Text(item.title ?? "Untitled")
                                 .font(.headline)
@@ -167,20 +239,34 @@ struct HomeView: View {
                 if deviations.isEmpty { await refresh() }
             }
             .sheet(item: $selectedDeviation) { dev in
-                DeviationDetailView(deviation: dev)
+                DeviationDetailView(deviation: dev, isFaved: favedIDs.contains(dev.deviationid) || (dev.is_favourited == true)) {
+                    Task { await toggleFavourite(dev) }
+                }
             }
+        }
+    }
+
+    private func toggleFavourite(_ item: Deviation) async {
+        do {
+            _ = try await DeviantArtAPI.favouriteDeviation(deviationId: item.deviationid, auth: auth)
+            favedIDs.insert(item.deviationid)
+        } catch {
+            statusBanner = "Could not favourite post: \(error.localizedDescription)"
         }
     }
 
     private func refresh() async {
         isLoading = true
+        statusBanner = nil
         defer { isLoading = false }
         do {
             let res = try await DeviantArtAPI.fetchHomeFeed(auth: auth, offset: 0)
-            deviations = res.results
+            deviations = res.safeResults
             nextOffset = res.next_offset ?? 24
             hasMore = res.has_more ?? false
-        } catch {}
+        } catch {
+            statusBanner = "Feed error: \(error.localizedDescription)"
+        }
     }
 
     private func loadMore() async {
@@ -189,7 +275,7 @@ struct HomeView: View {
         do {
             let res = try await DeviantArtAPI.fetchHomeFeed(auth: auth, offset: nextOffset)
             let existingIDs = Set(deviations.map { $0.deviationid })
-            let newItems = res.results.filter { !existingIDs.contains($0.deviationid) }
+            let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
             deviations.append(contentsOf: newItems)
             nextOffset = res.next_offset ?? (nextOffset + 24)
             hasMore = res.has_more ?? false
@@ -205,6 +291,7 @@ struct FavouritesView: View {
     @State private var hasMore = true
     @State private var isLoading = false
     @State private var selectedDeviation: Deviation?
+    @State private var errorText: String?
 
     private let columns = [
         GridItem(.flexible(), spacing: 2),
@@ -215,22 +302,19 @@ struct FavouritesView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                if let err = errorText, favourites.isEmpty {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .padding()
+                }
+
                 LazyVGrid(columns: columns, spacing: 2) {
                     ForEach(favourites) { item in
                         GeometryReader { geo in
-                            AsyncImage(url: item.bestThumbURL) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: geo.size.width, height: geo.size.width)
-                                        .clipped()
-                                default:
-                                    Color(.systemGray5)
-                                        .frame(width: geo.size.width, height: geo.size.width)
-                                }
-                            }
+                            RemoteArtworkView(url: item.bestThumbURL ?? item.fullImageURL, contentMode: .fill)
+                                .frame(width: geo.size.width, height: geo.size.width)
+                                .clipped()
                         }
                         .aspectRatio(1, contentMode: .fit)
                         .onTapGesture { selectedDeviation = item }
@@ -259,20 +343,26 @@ struct FavouritesView: View {
                 if favourites.isEmpty { await refresh() }
             }
             .sheet(item: $selectedDeviation) { dev in
-                DeviationDetailView(deviation: dev)
+                DeviationDetailView(deviation: dev, isFaved: true, onFavourite: nil)
             }
         }
     }
 
     private func refresh() async {
         isLoading = true
+        errorText = nil
         defer { isLoading = false }
         do {
             let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: 0)
-            favourites = res.results
-            nextOffset = res.next_offset ?? 30
+            favourites = res.safeResults
+            nextOffset = res.next_offset ?? 24
             hasMore = res.has_more ?? false
-        } catch {}
+            if favourites.isEmpty {
+                errorText = "No favourites returned for your account."
+            }
+        } catch {
+            errorText = "Favourites error: \(error.localizedDescription)"
+        }
     }
 
     private func loadMore() async {
@@ -281,9 +371,9 @@ struct FavouritesView: View {
         do {
             let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: nextOffset)
             let existingIDs = Set(favourites.map { $0.deviationid })
-            let newItems = res.results.filter { !existingIDs.contains($0.deviationid) }
+            let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
             favourites.append(contentsOf: newItems)
-            nextOffset = res.next_offset ?? (nextOffset + 30)
+            nextOffset = res.next_offset ?? (nextOffset + 24)
             hasMore = res.has_more ?? false
         } catch {}
     }
@@ -326,7 +416,7 @@ struct WatchedDeviantsView: View {
         defer { isLoading = false }
         do {
             let res = try await DeviantArtAPI.fetchWatchedDeviants(auth: auth)
-            friends = res.results
+            friends = res.safeResults
         } catch {}
     }
 }
@@ -348,17 +438,9 @@ struct UserGalleryView: View {
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(deviations) { item in
                     GeometryReader { geo in
-                        AsyncImage(url: item.bestThumbURL) { phase in
-                            if case .success(let image) = phase {
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: geo.size.width, height: geo.size.width)
-                                    .clipped()
-                            } else {
-                                Color(.systemGray5)
-                            }
-                        }
+                        RemoteArtworkView(url: item.bestThumbURL ?? item.fullImageURL, contentMode: .fill)
+                            .frame(width: geo.size.width, height: geo.size.width)
+                            .clipped()
                     }
                     .aspectRatio(1, contentMode: .fit)
                     .onTapGesture { selectedDeviation = item }
@@ -369,11 +451,11 @@ struct UserGalleryView: View {
         .task {
             do {
                 let res = try await DeviantArtAPI.fetchUserGallery(username: username, auth: auth)
-                deviations = res.results
+                deviations = res.safeResults
             } catch {}
         }
         .sheet(item: $selectedDeviation) { dev in
-            DeviationDetailView(deviation: dev)
+            DeviationDetailView(deviation: dev, isFaved: dev.is_favourited == true, onFavourite: nil)
         }
     }
 }
@@ -381,29 +463,28 @@ struct UserGalleryView: View {
 // MARK: - Fullscreen Image Viewer
 struct DeviationDetailView: View {
     let deviation: Deviation
+    let isFaved: Bool
+    let onFavourite: (() -> Void)?
     @Environment(\.dismiss) var dismiss
 
     var body: some View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                AsyncImage(url: deviation.fullImageURL) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFit()
-                    case .failure:
-                        Text("Failed to load full image")
-                            .foregroundColor(.gray)
-                    default:
-                        ProgressView()
-                    }
-                }
+                RemoteArtworkView(url: deviation.fullImageURL ?? deviation.bestThumbURL, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .navigationTitle(deviation.title ?? "Deviation")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if let action = onFavourite {
+                        Button(action: action) {
+                            Image(systemName: isFaved ? "star.fill" : "star")
+                                .foregroundColor(isFaved ? .yellow : .white)
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
