@@ -150,6 +150,7 @@ struct Deviation: Identifiable, Hashable {
 extension Deviation: Codable {
     enum CodingKeys: String, CodingKey {
         case deviationid
+        case id
         case title
         case url
         case description
@@ -170,7 +171,17 @@ extension Deviation: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.deviationid = try c.decode(String.self, forKey: .deviationid)
+
+        if let devId = try? c.decodeIfPresent(String.self, forKey: .deviationid), !devId.isEmpty {
+            self.deviationid = devId
+        } else if let altId = try? c.decodeIfPresent(String.self, forKey: .id), !altId.isEmpty {
+            self.deviationid = altId
+        } else if let intId = try? c.decodeIfPresent(Int.self, forKey: .id) {
+            self.deviationid = String(intId)
+        } else {
+            self.deviationid = UUID().uuidString
+        }
+
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
         self.url = try? c.decodeIfPresent(String.self, forKey: .url)
         self.description = try? c.decodeIfPresent(String.self, forKey: .description)
