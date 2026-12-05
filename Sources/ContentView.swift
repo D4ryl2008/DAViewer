@@ -251,7 +251,7 @@ struct PaidPadlockBadge: View {
     }
 }
 
-// Reusable feed post card with padlock badge on image, clickable creator name, and full descriptions
+// Reusable feed post card with padlock badge, clickable creator name, and collapsible More/Less descriptions
 struct DeviationCardView: View {
     let item: Deviation
     let isFaved: Bool
@@ -260,12 +260,17 @@ struct DeviationCardView: View {
     let onOpenAuthor: (String) -> Void
     @EnvironmentObject var auth: AuthManager
     @State private var fetchedDescription: String?
+    @State private var isExpanded = false
 
     private var displayDescription: String {
         if !item.plainDescription.isEmpty {
             return item.plainDescription
         }
         return fetchedDescription ?? ""
+    }
+
+    private var needsExpandToggle: Bool {
+        displayDescription.count > 130 || displayDescription.components(separatedBy: .newlines).count > 3
     }
 
     var body: some View {
@@ -356,10 +361,23 @@ struct DeviationCardView: View {
 
                 if !displayDescription.isEmpty {
                     Text(displayDescription)
-                        .font(fullDescription ? .body : .caption)
-                        .foregroundColor(fullDescription ? .primary : .secondary)
-                        .lineLimit(fullDescription ? nil : 5)
+                        .font(isExpanded ? .body : .caption)
+                        .foregroundColor(isExpanded ? .primary : .secondary)
+                        .lineLimit(isExpanded ? nil : 3)
                         .textSelection(.enabled)
+
+                    if needsExpandToggle {
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isExpanded.toggle()
+                            }
+                        }) {
+                            Text(isExpanded ? "Show less" : "More")
+                                .font(.caption.bold())
+                                .foregroundColor(.green)
+                        }
+                        .padding(.top, 2)
+                    }
                 } else if fullDescription {
                     Text("No description provided.")
                         .font(.caption)
