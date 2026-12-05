@@ -20,6 +20,9 @@ struct Deviation: Codable, Identifiable, Hashable {
     let deviationid: String
     let title: String?
     let url: String?
+    let description: String?
+    let excerpt: String?
+    let category: String?
     let is_mature: Bool?
     let is_favourited: Bool?
     let author: DAUser?
@@ -29,7 +32,39 @@ struct Deviation: Codable, Identifiable, Hashable {
 
     var id: String { deviationid }
 
+    var plainDescription: String {
+        let raw = (description?.isEmpty == false ? description : excerpt) ?? ""
+        guard !raw.isEmpty else { return "" }
+
+        var text = raw
+            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "</p>\\s*<p[^>]*>", with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+
+        if let data = text.data(using: .utf8),
+           let attributed = try? NSAttributedString(
+               data: data,
+               options: [
+                   .documentType: NSAttributedString.DocumentType.html,
+                   .characterEncoding: String.Encoding.utf8.rawValue
+               ],
+               documentAttributes: nil
+           ) {
+            text = attributed.string
+        }
+
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isGIF: Bool {
+        let candidates = [content?.src, preview?.src, thumbs?.last?.src, url].compactMap { $0?.lowercased() }
+        return candidates.contains { $0.contains(".gif") }
+    }
+
     var bestThumbURL: URL? {
+        if isGIF, let gifStr = content?.src ?? preview?.src ?? thumbs?.last?.src {
+            return URL(string: gifStr)
+        }
         if let urlStr = preview?.src ?? content?.src ?? thumbs?.last?.src {
             return URL(string: urlStr)
         }
