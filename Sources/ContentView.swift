@@ -42,9 +42,13 @@ struct ContentView: View {
 
 struct LoginView: View {
     @EnvironmentObject var auth: AuthManager
+    @State private var showWebLogin = false
+    @State private var showTokenSheet = false
+    @State private var tokenDraft = ""
+    @State private var statusMessage: String?
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             Image(systemName: "paintbrush.pointed.fill")
                 .font(.system(size: 64))
                 .foregroundColor(.green)
@@ -52,7 +56,7 @@ struct LoginView: View {
             Text("DA Viewer")
                 .font(.largeTitle.bold())
 
-            Text("Sign in with your DeviantArt account to browse your feed, watch list, and mature content natively.")
+            Text("Sign in with DeviantArt to browse your feed, favourites, watch list, and mature content.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -61,8 +65,11 @@ struct LoginView: View {
             if auth.isLoading {
                 ProgressView()
             } else {
-                Button(action: { auth.login() }) {
-                    Text("Sign In with DeviantArt / Apple")
+                Button(action: {
+                    statusMessage = nil
+                    showWebLogin = true
+                }) {
+                    Text("Sign In with DeviantArt")
                         .font(.headline)
                         .foregroundColor(.black)
                         .frame(maxWidth: .infinity)
@@ -71,20 +78,154 @@ struct LoginView: View {
                         .cornerRadius(12)
                 }
                 .padding(.horizontal, 32)
+
+                Button("Paste Access Token") {
+                    tokenDraft = auth.accessToken ?? ""
+                    showTokenSheet = true
+                }
+                .font(.subheadline.bold())
+                .foregroundColor(.green)
             }
 
-            if let error = auth.errorMessage {
-                Text(error)
+            if let msg = statusMessage ?? auth.errorMessage {
+                Text(msg)
                     .font(.caption)
                     .foregroundColor(.red)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
             }
         }
+        .sheet(isPresented: $showWebLogin) {
+            DeviantArtWebLoginSheet(
+                onTokenCaptured: { token in
+                    auth.setToken(token)
+                    showWebLogin = false
+                },
+                onError: { err in
+                    statusMessage = err
+                }
+            )
+        }
+        .sheet(isPresented: $showTokenSheet) {
+            NavigationStack {
+                Form {
+                    Section("DeviantArt OAuth Access Token") {
+                        TextField("Paste access_token", text: $tokenDraft)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                    }
+                    Section {
+                        Button("Save Token") {
+                            auth.setToken(tokenDraft)
+                            showTokenSheet = false
+                        }
+                        .foregroundColor(.green)
+                    }
+                }
+                .navigationTitle("Access Token")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancel") { showTokenSheet = false }
+                    }
+                }
+            }
+        }
     }
 }
 
-// Plays animated GIFs via WKWebView so animation never stalls as a single frame
+struct DeviantArtWebLoginSheet: View {
+    let onTokenCaptured: (String) -> Void
+    let onError: (String) -> Void
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            OAuthTokenWebView(
+                url: URL(string: "https://www.deviantart.com/oauth2/authorize?response_type=token&client_id=1&redirect_uri=https://www.deviantart.com")!,
+                onTokenCaptured: { token in
+                    onTokenCaptured(token)
+                    dismiss()
+                },
+                onError: { err in
+                    onError(err)
+                }
+            )
+            .navigationTitle("DeviantArt Sign In")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct OAuthTokenWebView: UIViewRepresentable {
+    let url: URL
+    let onTokenCaptured: (String) -> Void
+    let onError: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTokenCaptured: onTokenCaptured, onError: onError)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onTokenCaptured: (String) -> Void
+        let onError: (String) -> Void
+
+        init(onTokenCaptured: @escaping (String) -> Void, onError: @escaping (String) -> Void) {
+            self.onTokenCaptured = onTokenCaptured
+            self.onError = onError
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let targetURL = navigationAction.request.url,
+               let token = Self.extractToken(from: targetURL) {
+                onTokenCaptured(token)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if let currentURL = webView.url,
+               let token = Self.extractToken(from: currentURL) {
+                onTokenCaptured(token)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            onError(error.localizedDescription)
+        }
+
+        private static func extractToken(from url: URL) -> String? {
+            let combined = [url.fragment, url.query]
+                .compactMap { $0 }
+                .joined(separator: "&")
+            for pair in combined.components(separatedBy: "&") {
+                let parts = pair.components(separatedBy: "=")
+                if parts.count == 2 && parts[0] == "access_token" && !parts[1].isEmpty {
+                    return parts[1].removingPercentEncoding ?? parts[1]
+                }
+            }
+            return nil
+        }
+    }
+}
+
 struct GIFWebView: UIViewRepresentable {
     let url: URL
 
@@ -119,7 +260,6 @@ struct GIFWebView: UIViewRepresentable {
     }
 }
 
-// Plays MP4/HLS/WebM video deviations with controls
 struct VideoDeviationPlayer: View {
     let url: URL
     @State private var player: AVPlayer?
@@ -139,7 +279,6 @@ struct VideoDeviationPlayer: View {
     }
 }
 
-// Renders images, animated GIFs, or video deviations
 struct RemoteArtworkView: View {
     let deviation: Deviation?
     let url: URL?
@@ -229,7 +368,6 @@ final class ImageCache {
     static let shared = NSCache<NSString, UIImage>()
 }
 
-// Padlock pill overlaid on paid/tier deviations
 struct PaidPadlockBadge: View {
     let text: String
     var compact: Bool = false
@@ -252,7 +390,6 @@ struct PaidPadlockBadge: View {
     }
 }
 
-// Reusable feed post card with padlock badge, clickable creator name, and collapsible More/Less descriptions
 struct DeviationCardView: View {
     let item: Deviation
     let isFaved: Bool
@@ -395,7 +532,6 @@ struct DeviationCardView: View {
     }
 }
 
-// MARK: - Home Tab
 struct HomeView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var deviations: [Deviation] = []
@@ -467,7 +603,7 @@ struct HomeView: View {
         defer { isLoading = false }
         do {
             let res: DeviationListResponse = try await DeviantArtAPI.shared.get("feed/home", params: [
-                "offset": String(0),
+                "offset": "0",
                 "limit": "24",
                 "mature_content": "true"
             ])
@@ -497,7 +633,6 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Favourites Tab (3 Wide + Deep Random Across History + Chronological Restore + Similar Feed on Open)
 struct FavouritesView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var favourites: [Deviation] = []
@@ -689,7 +824,6 @@ struct FavouritesView: View {
     }
 }
 
-// MARK: - Vertical Similar Feed (Scroll/swipe down to browse similar & related posts)
 struct SimilarFeedView: View {
     let seedDeviation: Deviation
     @Binding var favedIDs: Set<String>
@@ -739,7 +873,6 @@ struct SimilarFeedView: View {
     }
 }
 
-// MARK: - Deviants You Watch Tab
 struct WatchedDeviantsView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var friends: [FriendEntry] = []
