@@ -19,7 +19,9 @@ class DeviantArtAPI {
             queryItems: [
                 URLQueryItem(name: "offset", value: "\(offset)"),
                 URLQueryItem(name: "limit", value: "24"),
-                URLQueryItem(name: "mature_content", value: "true")
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
             ],
             auth: auth
         )
@@ -28,7 +30,9 @@ class DeviantArtAPI {
             queryItems: [
                 URLQueryItem(name: "offset", value: "\(offset)"),
                 URLQueryItem(name: "limit", value: "12"),
-                URLQueryItem(name: "mature_content", value: "true")
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
             ],
             auth: auth
         )
@@ -55,7 +59,9 @@ class DeviantArtAPI {
                 URLQueryItem(name: "username", value: username),
                 URLQueryItem(name: "offset", value: "\(offset)"),
                 URLQueryItem(name: "limit", value: "24"),
-                URLQueryItem(name: "mature_content", value: "true")
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
             ],
             auth: auth
         )
@@ -103,7 +109,9 @@ class DeviantArtAPI {
                 URLQueryItem(name: "username", value: username),
                 URLQueryItem(name: "offset", value: "\(offset)"),
                 URLQueryItem(name: "limit", value: "24"),
-                URLQueryItem(name: "mature_content", value: "true")
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
             ],
             auth: auth
         )
