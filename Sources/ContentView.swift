@@ -98,7 +98,14 @@ struct LoginView: View {
                 .padding(.horizontal, 32)
 
             if auth.isLoading {
-                ProgressView()
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Button("Cancel Sign In") {
+                        auth.logout()
+                    }
+                    .font(.caption.bold())
+                    .foregroundColor(.secondary)
+                }
             } else {
                 Button(action: { auth.login() }) {
                     Text("Sign In with DeviantArt / Apple")
@@ -116,6 +123,7 @@ struct LoginView: View {
                 Text(error)
                     .font(.caption)
                     .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal)
             }
         }
