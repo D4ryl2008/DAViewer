@@ -12,6 +12,45 @@ struct SimilarFeedLaunch: Identifiable {
     let seedDeviation: Deviation
 }
 
+private enum SessionTokenResolver {
+    static func token(from auth: AuthManager) -> String? {
+        let mirror = Mirror(reflecting: auth)
+        for child in mirror.children {
+            if let key = child.label?.lowercased(),
+               (key.contains("token") || key.contains("access") || key.contains("session")),
+               let str = child.value as? String,
+               !str.isEmpty {
+                return str
+            }
+        }
+        for child in mirror.children {
+            if let nested = child.value as? AnyObject {
+                let subMirror = Mirror(reflecting: nested)
+                for subChild in subMirror.children {
+                    if let key = subChild.label?.lowercased(),
+                       (key.contains("token") || key.contains("access")),
+                       let str = subChild.value as? String,
+                       !str.isEmpty {
+                        return str
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    static func performData(for url: URL, auth: AuthManager) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(from: url)
+        if let http = response as? HTTPURLResponse, (401...403).contains(http.statusCode) {
+            await MainActor.run {
+                auth.logout()
+            }
+            throw URLError(.userAuthenticationRequired)
+        }
+        return data
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var auth: AuthManager
 
@@ -492,7 +531,9 @@ struct HomeView: View {
     }
 
     private func fetchDeviationsPage(endpoint: String, offset: Int) async throws -> DeviationListResponse {
-        let token = try currentAccessToken()
+        guard let token = SessionTokenResolver.token(from: auth) else {
+            throw URLError(.userAuthenticationRequired)
+        }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/\(endpoint)")!
         comps.queryItems = [
             URLQueryItem(name: "access_token", value: token),
@@ -500,15 +541,8 @@ struct HomeView: View {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "mature_content", value: "true")
         ]
-        let (data, _) = try await URLSession.shared.data(from: comps.url!)
+        let data = try await SessionTokenResolver.performData(for: comps.url!, auth: auth)
         return try JSONDecoder().decode(DeviationListResponse.self, from: data)
-    }
-
-    private func currentAccessToken() throws -> String {
-        if let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty {
-            return token
-        }
-        throw URLError(.userAuthenticationRequired)
     }
 }
 
@@ -692,7 +726,9 @@ struct FavouritesView: View {
     }
 
     private func fetchFavouritesPage(offset: Int) async throws -> DeviationListResponse {
-        let token = try currentAccessToken()
+        guard let token = SessionTokenResolver.token(from: auth) else {
+            throw URLError(.userAuthenticationRequired)
+        }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/collections/all")!
         comps.queryItems = [
             URLQueryItem(name: "access_token", value: token),
@@ -700,15 +736,8 @@ struct FavouritesView: View {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "mature_content", value: "true")
         ]
-        let (data, _) = try await URLSession.shared.data(from: comps.url!)
+        let data = try await SessionTokenResolver.performData(for: comps.url!, auth: auth)
         return try JSONDecoder().decode(DeviationListResponse.self, from: data)
-    }
-
-    private func currentAccessToken() throws -> String {
-        if let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty {
-            return token
-        }
-        throw URLError(.userAuthenticationRequired)
     }
 }
 
@@ -795,7 +824,7 @@ struct WatchedDeviantsView: View {
     }
 
     private func loadFriends() async -> [FriendEntry] {
-        guard let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty else {
+        guard let token = SessionTokenResolver.token(from: auth) else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/user/friends")!
@@ -803,7 +832,7 @@ struct WatchedDeviantsView: View {
             URLQueryItem(name: "access_token", value: token),
             URLQueryItem(name: "limit", value: "50")
         ]
-        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
+        guard let data = try? await SessionTokenResolver.performData(for: comps.url!, auth: auth),
               let res = try? JSONDecoder().decode(FriendsResponse.self, from: data) else {
             return []
         }
@@ -884,7 +913,7 @@ struct UserGalleryView: View {
     }
 
     private func loadGallery() async -> [Deviation] {
-        guard let token = Mirror(reflecting: auth).children.first(where: { $0.label == "accessToken" })?.value as? String, !token.isEmpty else {
+        guard let token = SessionTokenResolver.token(from: auth) else {
             return []
         }
         var comps = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/gallery/all")!
@@ -894,7 +923,7 @@ struct UserGalleryView: View {
             URLQueryItem(name: "limit", value: "24"),
             URLQueryItem(name: "mature_content", value: "true")
         ]
-        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
+        guard let data = try? await SessionTokenResolver.performData(for: comps.url!, auth: auth),
               let res = try? JSONDecoder().decode(DeviationListResponse.self, from: data) else {
             return []
         }
