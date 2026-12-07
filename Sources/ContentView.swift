@@ -749,99 +749,99 @@ struct FavouritesView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                // Dedicated filter & sort buttons + Randomize button
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(FavouriteSortFilter.allCases) { filter in
-                            let isSelected = (!isRandomMode && activeFilter == filter)
-                            Button(action: {
-                                Task { await selectFilter(filter) }
-                            }) {
-                                HStack(spacing: 5) {
-                                    Image(systemName: iconName(for: filter))
-                                        .font(.caption2.bold())
-                                    Text(filter.rawValue)
-                                        .font(.caption.bold())
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(isSelected ? Color.green : Color(.systemGray5))
-                                .foregroundColor(isSelected ? .black : .primary)
-                                .clipShape(Capsule())
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 2) {
+                    ForEach(displayedFavourites) { item in
+                        ZStack(alignment: .topTrailing) {
+                            GeometryReader { geo in
+                                RemoteArtworkView(
+                                    deviation: item,
+                                    url: item.bestThumbURL ?? item.fullImageURL,
+                                    contentMode: .fill,
+                                    allowAnimation: false
+                                )
+                                .frame(width: geo.size.width, height: geo.size.width)
+                                .clipped()
+                            }
+                            .aspectRatio(1, contentMode: .fit)
+
+                            if item.isPaidOrLocked {
+                                PaidPadlockBadge(text: item.lockBadgeText, compact: true)
+                                    .padding(5)
                             }
                         }
-
-                        Button(action: {
-                            Task { await randomizeAcrossAll12kPlus() }
-                        }) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "die.face.5.fill")
-                                    .font(.caption2.bold())
-                                Text("Randomize")
-                                    .font(.caption.bold())
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(isRandomMode ? Color.green : Color(.systemGray4))
-                            .foregroundColor(isRandomMode ? .black : .green)
-                            .clipShape(Capsule())
+                        .onTapGesture {
+                            ViewHistoryTracker.recordView(deviationId: item.deviationid)
+                            similarLaunch = SimilarFeedLaunch(seedDeviation: item)
                         }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                }
-                .background(Color(.systemBackground))
-
-                if let status = statusText {
-                    HStack {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        if isLoading {
-                            ProgressView().scaleEffect(0.8)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-                }
-
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 2) {
-                        ForEach(displayedFavourites) { item in
-                            ZStack(alignment: .topTrailing) {
-                                GeometryReader { geo in
-                                    RemoteArtworkView(
-                                        deviation: item,
-                                        url: item.bestThumbURL ?? item.fullImageURL,
-                                        contentMode: .fill,
-                                        allowAnimation: false
-                                    )
-                                    .frame(width: geo.size.width, height: geo.size.width)
-                                    .clipped()
-                                }
-                                .aspectRatio(1, contentMode: .fit)
-
-                                if item.isPaidOrLocked {
-                                    PaidPadlockBadge(text: item.lockBadgeText, compact: true)
-                                        .padding(5)
-                                }
-                            }
-                            .onTapGesture {
-                                ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                                similarLaunch = SimilarFeedLaunch(seedDeviation: item)
-                            }
-                            .onAppear {
-                                if !isRandomMode && activeFilter == .newest && item == chronologicalFavourites.last && hasMore && !isLoading {
-                                    Task { await loadMore() }
-                                }
+                        .onAppear {
+                            if !isRandomMode && activeFilter == .newest && item == chronologicalFavourites.last && hasMore && !isLoading {
+                                Task { await loadMore() }
                             }
                         }
                     }
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(FavouriteSortFilter.allCases) { filter in
+                                let isSelected = (!isRandomMode && activeFilter == filter)
+                                Button(action: {
+                                    Task { await selectFilter(filter) }
+                                }) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: iconName(for: filter))
+                                            .font(.caption2.bold())
+                                        Text(filter.rawValue)
+                                            .font(.caption.bold())
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(isSelected ? Color.green : Color(.systemGray5))
+                                    .foregroundColor(isSelected ? .black : .primary)
+                                    .clipShape(Capsule())
+                                }
+                            }
+
+                            Button(action: {
+                                Task { await randomizeAcrossAll12kPlus() }
+                            }) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "die.face.5.fill")
+                                        .font(.caption2.bold())
+                                    Text("Randomize")
+                                        .font(.caption.bold())
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(isRandomMode ? Color.green : Color(.systemGray4))
+                                .foregroundColor(isRandomMode ? .black : .green)
+                                .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                    }
+
+                    if let status = statusText {
+                        HStack {
+                            Text(status)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if isLoading {
+                                ProgressView().scaleEffect(0.8)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                    }
+                }
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+            }
             .navigationTitle("Favourites")
+            .navigationBarTitleDisplayMode(.inline)
             .refreshable { await refresh() }
             .task {
                 if chronologicalFavourites.isEmpty { await refresh() }
@@ -1333,7 +1333,35 @@ struct UserGalleryView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 2) {
+                ForEach(displayedDeviations) { item in
+                    ZStack(alignment: .topTrailing) {
+                        GeometryReader { geo in
+                            RemoteArtworkView(
+                                deviation: item,
+                                url: item.bestThumbURL ?? item.fullImageURL,
+                                contentMode: .fill,
+                                allowAnimation: false
+                            )
+                            .frame(width: geo.size.width, height: geo.size.width)
+                            .clipped()
+                        }
+                        .aspectRatio(1, contentMode: .fit)
+
+                        if item.isPaidOrLocked {
+                            PaidPadlockBadge(text: item.lockBadgeText, compact: true)
+                                .padding(5)
+                        }
+                    }
+                    .onTapGesture {
+                        ViewHistoryTracker.recordView(deviationId: item.deviationid)
+                        similarLaunch = SimilarFeedLaunch(seedDeviation: item)
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(ProfileSortOrder.allCases) { order in
@@ -1345,7 +1373,7 @@ struct UserGalleryView: View {
                             Text(order.rawValue)
                                 .font(.caption.bold())
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
+                                .padding(.vertical, 7)
                                 .background(selected ? Color.green : Color(.systemGray5))
                                 .foregroundColor(selected ? .black : .primary)
                                 .clipShape(Capsule())
@@ -1355,38 +1383,10 @@ struct UserGalleryView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             }
-            .background(Color(.systemBackground))
-
-            ScrollView {
-                LazyVGrid(columns: columns, spacing: 2) {
-                    ForEach(displayedDeviations) { item in
-                        ZStack(alignment: .topTrailing) {
-                            GeometryReader { geo in
-                                RemoteArtworkView(
-                                    deviation: item,
-                                    url: item.bestThumbURL ?? item.fullImageURL,
-                                    contentMode: .fill,
-                                    allowAnimation: false
-                                )
-                                .frame(width: geo.size.width, height: geo.size.width)
-                                .clipped()
-                            }
-                            .aspectRatio(1, contentMode: .fit)
-
-                            if item.isPaidOrLocked {
-                                PaidPadlockBadge(text: item.lockBadgeText, compact: true)
-                                    .padding(5)
-                            }
-                        }
-                        .onTapGesture {
-                            ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                            similarLaunch = SimilarFeedLaunch(seedDeviation: item)
-                        }
-                    }
-                }
-            }
+            .background(.ultraThinMaterial)
         }
         .navigationTitle(username)
+        .navigationBarTitleDisplayMode(.inline)
         .task {
             do {
                 let res = try await DeviantArtAPI.fetchUserGallery(username: username, auth: auth)
