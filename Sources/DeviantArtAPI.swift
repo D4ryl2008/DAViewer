@@ -57,7 +57,8 @@ class DeviantArtAPI {
         return DeviationListResponse(
             results: unique,
             has_more: (home.has_more ?? false) || (watched.has_more ?? false),
-            next_offset: home.next_offset ?? (offset + 24)
+            next_offset: home.next_offset ?? (offset + 24),
+            estimated_total: nil
         )
     }
 
@@ -226,8 +227,7 @@ class DeviantArtAPI {
         endpoint: String,
         queryItems: [URLQueryItem],
         auth: AuthManager,
-        method: String = "GET",
-        isRetry: Bool = false
+        method: String = "GET"
     ) async throws -> T {
         guard let token = await auth.accessToken else {
             throw URLError(.userAuthenticationRequired)
@@ -244,14 +244,9 @@ class DeviantArtAPI {
 
         let (data, response) = try await URLSession.shared.data(for: request)
 
-        if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 401, !isRetry {
-            let refreshed = await auth.refreshAccessToken()
-            if refreshed {
-                return try await self.request(endpoint: endpoint, queryItems: queryItems, auth: auth, method: method, isRetry: true)
-            } else {
-                await auth.logout()
-                throw URLError(.userAuthenticationRequired)
-            }
+        if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 401 {
+            await auth.logout()
+            throw URLError(.userAuthenticationRequired)
         }
 
         return try JSONDecoder().decode(T.self, from: data)
