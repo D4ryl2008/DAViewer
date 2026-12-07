@@ -1,60 +1,256 @@
 import Foundation
 
-enum DeviantArtAPIError: LocalizedError {
-    case missingToken
-    case invalidURL
-    case badStatus(Int)
-
-    var errorDescription: String? {
-        switch self {
-        case .missingToken:
-            return "No DeviantArt access token found. Please sign in or paste an access token."
-        case .invalidURL:
-            return "Could not construct the DeviantArt API request URL."
-        case .badStatus(let code):
-            return "DeviantArt API returned HTTP \(code)."
-        }
-    }
+struct DeviationMetadataListResponse: Codable {
+    let metadata: [DeviationMetadataItem]?
 }
 
-final class DeviantArtAPI {
-    static let shared = DeviantArtAPI()
+struct DeviationMetadataItem: Codable {
+    let deviationid: String?
+    let title: String?
+    let description: String?
+}
 
-    private init() {}
+class DeviantArtAPI {
+    static let baseURL = "https://www.deviantart.com/api/v1/oauth2"
+    private static var cachedUsername: String?
 
-    func get<T: Decodable>(_ endpoint: String, params: [String: String] = [:]) async throws -> T {
-        let token = await MainActor.run { AuthManager.shared.accessToken }
-        guard let accessToken = token, !accessToken.isEmpty else {
-            throw DeviantArtAPIError.missingToken
+    static func getUsername(auth: AuthManager) async throws -> String {
+        if let cached = cachedUsername, !cached.isEmpty {
+            return cached
         }
+        let me: DAUser = try await request(endpoint: "/user/whoami", queryItems: [], auth: auth)
+        cachedUsername = me.username
+        return me.username
+    }
 
-        let cleanEndpoint = endpoint.hasPrefix("/") ? String(endpoint.dropFirst()) : endpoint
-        guard var components = URLComponents(string: "https://www.deviantart.com/api/v1/oauth2/\(cleanEndpoint)") else {
-            throw DeviantArtAPIError.invalidURL
-        }
+    static func fetchHomeFeed(auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
+        async let homeReq: DeviationListResponse = request(
+            endpoint: "/browse/home",
+            queryItems: [
+                URLQueryItem(name: "offset", value: "\(offset)"),
+                URLQueryItem(name: "limit", value: "24"),
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
+            ],
+            auth: auth
+        )
+        async let watchReq: DeviationListResponse = request(
+            endpoint: "/browse/deviantsyouwatch",
+            queryItems: [
+                URLQueryItem(name: "offset", value: "\(offset)"),
+                URLQueryItem(name: "limit", value: "12"),
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
+            ],
+            auth: auth
+        )
 
-        var queryItems: [URLQueryItem] = [
-            URLQueryItem(name: "access_token", value: accessToken)
-        ]
-        for (key, value) in params {
-            queryItems.append(URLQueryItem(name: key, value: value))
-        }
-        components.queryItems = queryItems
+        let (home, watched) = try await (homeReq, watchReq)
+        var combined = home.safeResults + watched.safeResults
+        combined.shuffle()
 
-        guard let url = components.url else {
-            throw DeviantArtAPIError.invalidURL
-        }
+        var seen = Set<String>()
+        let unique = combined.filter { seen.insert($0.deviationid).inserted }
 
-        let (data, response) = try await URLSession.shared.data(from: url)
-        if let http = response as? HTTPURLResponse {
-            if http.statusCode == 401 || http.statusCode == 403 {
-                await MainActor.run {
-                    AuthManager.shared.logout()
-                }
-                throw DeviantArtAPIError.badStatus(http.statusCode)
+        return DeviationListResponse(
+            results: unique,
+            has_more: (home.has_more ?? false) || (watched.has_more ?? false),
+            next_offset: home.next_offset ?? (offset + 24)
+        )
+    }
+
+    static func fetchSimilarDeviations(seed: Deviation, auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
+        do {
+            let similar: DeviationListResponse = try await request(
+                endpoint: "/browse/morelikethis",
+                queryItems: [
+                    URLQueryItem(name: "seed", value: seed.deviationid),
+                    URLQueryItem(name: "offset", value: "\(offset)"),
+                    URLQueryItem(name: "limit", value: "20"),
+                    URLQueryItem(name: "mature_content", value: "true"),
+                    URLQueryItem(name: "ext_description", value: "true"),
+                    URLQueryItem(name: "ext_preload", value: "true")
+                ],
+                auth: auth
+            )
+            if !similar.safeResults.isEmpty {
+                return similar
             }
-            guard (200...299).contains(http.statusCode) else {
-                throw DeviantArtAPIError.badStatus(http.statusCode)
+        } catch {}
+
+        if let authorName = seed.author?.username, !authorName.isEmpty {
+            let authorGallery = try await fetchUserGallery(username: authorName, auth: auth, offset: offset)
+            if !authorGallery.safeResults.isEmpty {
+                return authorGallery
+            }
+        }
+
+        return try await fetchHomeFeed(auth: auth, offset: offset)
+    }
+
+    static func fetchDeviationDescription(deviationId: String, auth: AuthManager) async -> String? {
+        do {
+            let res: DeviationMetadataListResponse = try await request(
+                endpoint: "/deviation/metadata",
+                queryItems: [
+                    URLQueryItem(name: "deviationids[]", value: deviationId),
+                    URLQueryItem(name: "mature_content", value: "true")
+                ],
+                auth: auth
+            )
+            guard let raw = res.metadata?.first?.description, !raw.isEmpty else {
+                return nil
+            }
+            return cleanHTMLDescription(raw)
+        } catch {
+            return nil
+        }
+    }
+
+    static func cleanHTMLDescription(_ raw: String) -> String {
+        var text = raw
+            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "</p>\\s*<p[^>]*>", with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+
+        if let data = text.data(using: .utf8),
+           let attributed = try? NSAttributedString(
+               data: data,
+               options: [
+                   .documentType: NSAttributedString.DocumentType.html,
+                   .characterEncoding: String.Encoding.utf8.rawValue
+               ],
+               documentAttributes: nil
+           ) {
+            text = attributed.string
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func fetchFavourites(auth: AuthManager, offset: Int = 0, limit: Int = 24) async throws -> DeviationListResponse {
+        let username = try await getUsername(auth: auth)
+        return try await request(
+            endpoint: "/collections/all",
+            queryItems: [
+                URLQueryItem(name: "username", value: username),
+                URLQueryItem(name: "offset", value: "\(offset)"),
+                URLQueryItem(name: "limit", value: "\(limit)"),
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
+            ],
+            auth: auth
+        )
+    }
+
+    static func favouriteDeviation(deviationId: String, auth: AuthManager) async throws -> FaveResponse {
+        try await postForm(endpoint: "/collections/fave", params: ["deviationid": deviationId], auth: auth)
+    }
+
+    static func unfavouriteDeviation(deviationId: String, auth: AuthManager) async throws -> FaveResponse {
+        try await postForm(endpoint: "/collections/unfave", params: ["deviationid": deviationId], auth: auth)
+    }
+
+    static func followUser(username: String, auth: AuthManager) async throws -> WatchResponse {
+        let encodedUser = username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username
+        return try await postForm(endpoint: "/user/friends/watch/\(encodedUser)", params: [:], auth: auth)
+    }
+
+    static func unfollowUser(username: String, auth: AuthManager) async throws -> WatchResponse {
+        let encodedUser = username.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? username
+        return try await postForm(endpoint: "/user/friends/unwatch/\(encodedUser)", params: [:], auth: auth)
+    }
+
+    private static func postForm<T: Decodable>(
+        endpoint: String,
+        params: [String: String],
+        auth: AuthManager
+    ) async throws -> T {
+        guard let token = await auth.accessToken else {
+            throw URLError(.userAuthenticationRequired)
+        }
+
+        let url = URL(string: "\(baseURL)\(endpoint)")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+
+        if !params.isEmpty {
+            let bodyString = params.map { key, val in
+                let encVal = val.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? val
+                return "\(key)=\(encVal)"
+            }.joined(separator: "&")
+            request.httpBody = bodyString.data(using: .utf8)
+        }
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let bodyText = String(data: data, encoding: .utf8) ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "DeviantArtAPI", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: bodyText])
+        }
+
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func fetchWatchedDeviants(auth: AuthManager, offset: Int = 0) async throws -> FriendsResponse {
+        let username = try await getUsername(auth: auth)
+        return try await request(
+            endpoint: "/user/friends/\(username)",
+            queryItems: [
+                URLQueryItem(name: "offset", value: "\(offset)"),
+                URLQueryItem(name: "limit", value: "50")
+            ],
+            auth: auth
+        )
+    }
+
+    static func fetchUserGallery(username: String, auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
+        return try await request(
+            endpoint: "/gallery/all",
+            queryItems: [
+                URLQueryItem(name: "username", value: username),
+                URLQueryItem(name: "offset", value: "\(offset)"),
+                URLQueryItem(name: "limit", value: "24"),
+                URLQueryItem(name: "mature_content", value: "true"),
+                URLQueryItem(name: "ext_description", value: "true"),
+                URLQueryItem(name: "ext_preload", value: "true")
+            ],
+            auth: auth
+        )
+    }
+
+    private static func request<T: Decodable>(
+        endpoint: String,
+        queryItems: [URLQueryItem],
+        auth: AuthManager,
+        method: String = "GET",
+        isRetry: Bool = false
+    ) async throws -> T {
+        guard let token = await auth.accessToken else {
+            throw URLError(.userAuthenticationRequired)
+        }
+
+        var components = URLComponents(string: baseURL + endpoint)!
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+
+        if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 401, !isRetry {
+            let refreshed = await auth.refreshAccessToken()
+            if refreshed {
+                return try await self.request(endpoint: endpoint, queryItems: queryItems, auth: auth, method: method, isRetry: true)
+            } else {
+                await auth.logout()
+                throw URLError(.userAuthenticationRequired)
             }
         }
 
