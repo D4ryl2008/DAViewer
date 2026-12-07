@@ -28,6 +28,14 @@ enum FavouriteSortFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum ProfileSortOrder: String, CaseIterable, Identifiable {
+    case newest = "Newest"
+    case oldest = "Oldest"
+    case mostRelevant = "Most Relevant"
+
+    var id: String { rawValue }
+}
+
 struct ContentView: View {
     @EnvironmentObject var auth: AuthManager
 
@@ -105,7 +113,6 @@ struct LoginView: View {
     }
 }
 
-// Plays animated GIFs via WKWebView so animation never stalls as a single frame
 struct GIFWebView: UIViewRepresentable {
     let url: URL
 
@@ -140,7 +147,6 @@ struct GIFWebView: UIViewRepresentable {
     }
 }
 
-// Plays MP4/HLS/WebM video deviations with controls
 struct VideoDeviationPlayer: View {
     let url: URL
     @State private var player: AVPlayer?
@@ -160,7 +166,6 @@ struct VideoDeviationPlayer: View {
     }
 }
 
-// Renders images, animated GIFs, or video deviations
 struct RemoteArtworkView: View {
     let deviation: Deviation?
     let url: URL?
@@ -250,7 +255,6 @@ final class ImageCache {
     static let shared = NSCache<NSString, UIImage>()
 }
 
-// Padlock pill overlaid on paid/tier deviations
 struct PaidPadlockBadge: View {
     let text: String
     var compact: Bool = false
@@ -273,7 +277,6 @@ struct PaidPadlockBadge: View {
     }
 }
 
-// Full-screen post viewer
 struct FullScreenPostView: View {
     let deviation: Deviation
     let isFaved: Bool
@@ -376,7 +379,6 @@ struct FullScreenPostView: View {
     }
 }
 
-// Reusable feed post card with favourite/unfavourite, follow/unfollow, full-screen tap, and expandable description
 struct DeviationCardView: View {
     let item: Deviation
     let isFaved: Bool
@@ -720,7 +722,7 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Favourites Tab (12k+ Deep Random Across Entire History + Sort/Filter Modes + Unfavourite)
+// MARK: - Favourites Tab
 struct FavouritesView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var displayedFavourites: [Deviation] = []
@@ -1051,7 +1053,7 @@ struct FavouritesView: View {
     }
 }
 
-// MARK: - Vertical Similar Feed (Thumb goes up to browse similar posts)
+// MARK: - Vertical Similar Feed
 struct SimilarFeedView: View {
     let seedDeviation: Deviation
     @Binding var favedIDs: Set<String>
@@ -1203,7 +1205,7 @@ struct SimilarFeedView: View {
     }
 }
 
-// MARK: - Deviants You Watch Tab (with quick Unfollow button)
+// MARK: - Deviants You Watch Tab
 struct WatchedDeviantsView: View {
     @EnvironmentObject var auth: AuthManager
     @State private var friends: [FriendEntry] = []
@@ -1312,7 +1314,9 @@ struct UserGallerySheetView: View {
 struct UserGalleryView: View {
     let username: String
     @EnvironmentObject var auth: AuthManager
-    @State private var deviations: [Deviation] = []
+    @State private var rawDeviations: [Deviation] = []
+    @State private var displayedDeviations: [Deviation] = []
+    @State private var sortOrder: ProfileSortOrder = .newest
     @State private var favedIDs: Set<String> = []
     @State private var unfavedIDs: Set<String> = []
     @State private var followingUsernames: Set<String> = []
@@ -1325,30 +1329,55 @@ struct UserGalleryView: View {
     ]
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 2) {
-                ForEach(deviations) { item in
-                    ZStack(alignment: .topTrailing) {
-                        GeometryReader { geo in
-                            RemoteArtworkView(
-                                deviation: item,
-                                url: item.bestThumbURL ?? item.fullImageURL,
-                                contentMode: .fill,
-                                allowAnimation: false
-                            )
-                            .frame(width: geo.size.width, height: geo.size.width)
-                            .clipped()
-                        }
-                        .aspectRatio(1, contentMode: .fit)
-
-                        if item.isPaidOrLocked {
-                            PaidPadlockBadge(text: item.lockBadgeText, compact: true)
-                                .padding(5)
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ProfileSortOrder.allCases) { order in
+                        let selected = sortOrder == order
+                        Button(action: {
+                            sortOrder = order
+                            recomputeSortedGallery()
+                        }) {
+                            Text(order.rawValue)
+                                .font(.caption.bold())
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(selected ? Color.green : Color(.systemGray5))
+                                .foregroundColor(selected ? .black : .primary)
+                                .clipShape(Capsule())
                         }
                     }
-                    .onTapGesture {
-                        ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                        similarLaunch = SimilarFeedLaunch(seedDeviation: item)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+            .background(Color(.systemBackground))
+
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 2) {
+                    ForEach(displayedDeviations) { item in
+                        ZStack(alignment: .topTrailing) {
+                            GeometryReader { geo in
+                                RemoteArtworkView(
+                                    deviation: item,
+                                    url: item.bestThumbURL ?? item.fullImageURL,
+                                    contentMode: .fill,
+                                    allowAnimation: false
+                                )
+                                .frame(width: geo.size.width, height: geo.size.width)
+                                .clipped()
+                            }
+                            .aspectRatio(1, contentMode: .fit)
+
+                            if item.isPaidOrLocked {
+                                PaidPadlockBadge(text: item.lockBadgeText, compact: true)
+                                    .padding(5)
+                            }
+                        }
+                        .onTapGesture {
+                            ViewHistoryTracker.recordView(deviationId: item.deviationid)
+                            similarLaunch = SimilarFeedLaunch(seedDeviation: item)
+                        }
                     }
                 }
             }
@@ -1357,7 +1386,8 @@ struct UserGalleryView: View {
         .task {
             do {
                 let res = try await DeviantArtAPI.fetchUserGallery(username: username, auth: auth)
-                deviations = res.safeResults
+                rawDeviations = res.safeResults
+                recomputeSortedGallery()
             } catch {}
         }
         .sheet(item: $similarLaunch) { launch in
@@ -1367,6 +1397,34 @@ struct UserGalleryView: View {
                 unfavedIDs: $unfavedIDs,
                 followingUsernames: $followingUsernames
             )
+        }
+    }
+
+    private func relevanceScore(for item: Deviation, index: Int) -> Int {
+        var score = max(0, 500 - index)
+        if favedIDs.contains(item.deviationid) || item.is_favourited == true {
+            score += 250
+        }
+        if item.isVideo || item.isGIF {
+            score += 40
+        }
+        if !(item.plainDescription.isEmpty) {
+            score += 20
+        }
+        return score
+    }
+
+    private func recomputeSortedGallery() {
+        switch sortOrder {
+        case .newest:
+            displayedDeviations = rawDeviations
+        case .oldest:
+            displayedDeviations = Array(rawDeviations.reversed())
+        case .mostRelevant:
+            let indexed = Array(rawDeviations.enumerated())
+            displayedDeviations = indexed
+                .sorted { relevanceScore(for: $0.element, index: $0.offset) > relevanceScore(for: $1.element, index: $1.offset) }
+                .map { $0.element }
         }
     }
 }
