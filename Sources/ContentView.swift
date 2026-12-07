@@ -18,12 +18,11 @@ struct FullScreenPostLaunch: Identifiable {
 }
 
 enum FavouriteSortFilter: String, CaseIterable, Identifiable {
-    case newestFirst = "Newest First"
-    case oldestFirst = "Oldest First"
-    case notViewed6Months = "Not Viewed (6+ Mos)"
-    case videosOnly = "Videos"
-    case gifsOnly = "GIFs"
-    case photosOnly = "Photos"
+    case newest = "Newest"
+    case oldest = "Oldest"
+    case photos = "Photos"
+    case videos = "Videos"
+    case gifs = "GIFs"
 
     var id: String { rawValue }
 }
@@ -736,7 +735,7 @@ struct FavouritesView: View {
     @State private var maxKnownOffset: Int = 12500
     @State private var hasMore = true
     @State private var isLoading = false
-    @State private var sortFilter: FavouriteSortFilter = .newestFirst
+    @State private var activeFilter: FavouriteSortFilter = .newest
     @State private var isRandomMode = false
     @State private var similarLaunch: SimilarFeedLaunch?
     @State private var selectedUser: SelectedUser?
@@ -751,21 +750,42 @@ struct FavouritesView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                // Dedicated filter & sort buttons + Randomize button
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(FavouriteSortFilter.allCases) { mode in
-                            let selected = (!isRandomMode && sortFilter == mode)
+                        ForEach(FavouriteSortFilter.allCases) { filter in
+                            let isSelected = (!isRandomMode && activeFilter == filter)
                             Button(action: {
-                                Task { await applySortFilter(mode) }
+                                Task { await selectFilter(filter) }
                             }) {
-                                Text(mode.rawValue)
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(selected ? Color.green : Color(.systemGray5))
-                                    .foregroundColor(selected ? .black : .primary)
-                                    .clipShape(Capsule())
+                                HStack(spacing: 5) {
+                                    Image(systemName: iconName(for: filter))
+                                        .font(.caption2.bold())
+                                    Text(filter.rawValue)
+                                        .font(.caption.bold())
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(isSelected ? Color.green : Color(.systemGray5))
+                                .foregroundColor(isSelected ? .black : .primary)
+                                .clipShape(Capsule())
                             }
+                        }
+
+                        Button(action: {
+                            Task { await randomizeAcrossAll12kPlus() }
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "die.face.5.fill")
+                                    .font(.caption2.bold())
+                                Text("Randomize")
+                                    .font(.caption.bold())
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(isRandomMode ? Color.green : Color(.systemGray4))
+                            .foregroundColor(isRandomMode ? .black : .green)
+                            .clipShape(Capsule())
                         }
                     }
                     .padding(.horizontal, 10)
@@ -813,7 +833,7 @@ struct FavouritesView: View {
                                 similarLaunch = SimilarFeedLaunch(seedDeviation: item)
                             }
                             .onAppear {
-                                if !isRandomMode && sortFilter == .newestFirst && item == chronologicalFavourites.last && hasMore && !isLoading {
+                                if !isRandomMode && activeFilter == .newest && item == chronologicalFavourites.last && hasMore && !isLoading {
                                     Task { await loadMore() }
                                 }
                             }
@@ -822,23 +842,6 @@ struct FavouritesView: View {
                 }
             }
             .navigationTitle("Favourites")
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if isRandomMode {
-                        Button(action: {
-                            Task { await applySortFilter(.newestFirst) }
-                        }) {
-                            Label("Newest", systemImage: "clock.arrow.circlepath")
-                        }
-                    }
-
-                    Button(action: {
-                        Task { await randomizeAcrossAll12kPlus() }
-                    }) {
-                        Label("Randomize All", systemImage: "die.face.5")
-                    }
-                }
-            }
             .refreshable { await refresh() }
             .task {
                 if chronologicalFavourites.isEmpty { await refresh() }
@@ -863,22 +866,32 @@ struct FavouritesView: View {
         }
     }
 
+    private func iconName(for filter: FavouriteSortFilter) -> String {
+        switch filter {
+        case .newest: return "arrow.down.circle"
+        case .oldest: return "arrow.up.circle"
+        case .photos: return "photo"
+        case .videos: return "video.fill"
+        case .gifs: return "sparkles.rectangle.stack"
+        }
+    }
+
     private func removeUnfavouritedFromLists(_ id: String) {
         chronologicalFavourites.removeAll { $0.deviationid == id }
         deepRandomPool.removeAll { $0.deviationid == id }
         displayedFavourites.removeAll { $0.deviationid == id }
     }
 
-    private func applySortFilter(_ mode: FavouriteSortFilter) async {
+    private func selectFilter(_ filter: FavouriteSortFilter) async {
         isRandomMode = false
-        sortFilter = mode
+        activeFilter = filter
         statusText = nil
 
-        switch mode {
-        case .newestFirst:
+        switch filter {
+        case .newest:
             displayedFavourites = chronologicalFavourites
 
-        case .oldestFirst:
+        case .oldest:
             isLoading = true
             statusText = "Loading oldest favourites..."
             defer { isLoading = false; statusText = nil }
@@ -900,38 +913,29 @@ struct FavouritesView: View {
             }
             displayedFavourites = Array(collected.reversed())
 
-        case .notViewed6Months:
-            if chronologicalFavourites.count < 200 {
-                await fetchBackgroundSample(offsets: [24, 96, 300, 900, 2000, 4500, 8000, 11500])
-            }
-            let allKnown = mergeUnique(chronologicalFavourites, with: deepRandomPool)
-            let filtered = allKnown.filter { ViewHistoryTracker.isOlderThanSixMonths(deviationId: $0.deviationid) }
-            displayedFavourites = filtered.isEmpty ? allKnown : filtered
-            statusText = "Showing \(displayedFavourites.count) items not opened in 6+ months"
-
-        case .videosOnly:
-            if chronologicalFavourites.count < 150 {
-                await fetchBackgroundSample(offsets: [24, 120, 400, 1200, 3000, 6000, 9500])
-            }
-            let allKnown = mergeUnique(chronologicalFavourites, with: deepRandomPool)
-            displayedFavourites = allKnown.filter { $0.isVideo }
-            statusText = "\(displayedFavourites.count) video favourites loaded"
-
-        case .gifsOnly:
-            if chronologicalFavourites.count < 150 {
-                await fetchBackgroundSample(offsets: [24, 120, 400, 1200, 3000, 6000, 9500])
-            }
-            let allKnown = mergeUnique(chronologicalFavourites, with: deepRandomPool)
-            displayedFavourites = allKnown.filter { $0.isGIF }
-            statusText = "\(displayedFavourites.count) GIF favourites loaded"
-
-        case .photosOnly:
+        case .photos:
             if chronologicalFavourites.count < 150 {
                 await fetchBackgroundSample(offsets: [24, 120, 400, 1200, 3000, 6000, 9500])
             }
             let allKnown = mergeUnique(chronologicalFavourites, with: deepRandomPool)
             displayedFavourites = allKnown.filter { !$0.isVideo && !$0.isGIF }
-            statusText = "\(displayedFavourites.count) photo favourites loaded"
+            statusText = "\(displayedFavourites.count) photos loaded"
+
+        case .videos:
+            if chronologicalFavourites.count < 150 {
+                await fetchBackgroundSample(offsets: [24, 120, 400, 1200, 3000, 6000, 9500])
+            }
+            let allKnown = mergeUnique(chronologicalFavourites, with: deepRandomPool)
+            displayedFavourites = allKnown.filter { $0.isVideo }
+            statusText = "\(displayedFavourites.count) videos loaded"
+
+        case .gifs:
+            if chronologicalFavourites.count < 150 {
+                await fetchBackgroundSample(offsets: [24, 120, 400, 1200, 3000, 6000, 9500])
+            }
+            let allKnown = mergeUnique(chronologicalFavourites, with: deepRandomPool)
+            displayedFavourites = allKnown.filter { $0.isGIF }
+            statusText = "\(displayedFavourites.count) GIFs loaded"
         }
     }
 
@@ -962,7 +966,7 @@ struct FavouritesView: View {
         guard !isLoading else { return }
         isLoading = true
         isRandomMode = true
-        statusText = "Sampling random offsets across your 12k+ favourites..."
+        statusText = "Randomizing across your 12k+ favourites..."
         defer { isLoading = false }
 
         let upperBound = max(maxKnownOffset, 12500)
@@ -1005,14 +1009,14 @@ struct FavouritesView: View {
         withAnimation(.spring()) {
             displayedFavourites = ordered
         }
-        statusText = "Randomised across \(deepRandomPool.count) sampled items (up to offset \(maxKnownOffset))"
+        statusText = "Randomized across \(deepRandomPool.count) sampled items"
     }
 
     private func refresh() async {
         isLoading = true
         statusText = nil
         isRandomMode = false
-        sortFilter = .newestFirst
+        activeFilter = .newest
         defer { isLoading = false }
         do {
             let res = try await DeviantArtAPI.fetchFavourites(auth: auth, offset: 0, limit: 24)
@@ -1044,7 +1048,7 @@ struct FavouritesView: View {
             let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
             chronologicalFavourites.append(contentsOf: newItems)
             deepRandomPool = mergeUnique(deepRandomPool, with: newItems)
-            if !isRandomMode && sortFilter == .newestFirst {
+            if !isRandomMode && activeFilter == .newest {
                 displayedFavourites = chronologicalFavourites
             }
             nextOffset = res.next_offset ?? (nextOffset + 24)
