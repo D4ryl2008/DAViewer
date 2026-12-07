@@ -320,7 +320,6 @@ struct WatchResponse: Codable {
     let watching: Bool?
 }
 
-// Local store for "not looked at in 6+ months" & favourite history depth
 enum ViewHistoryTracker {
     private static let key = "da_last_viewed_map_v1"
 
@@ -333,7 +332,6 @@ enum ViewHistoryTracker {
     static func isOlderThanSixMonths(deviationId: String) -> Bool {
         let map = loadMap()
         guard let ts = map[deviationId] else {
-            // Never opened in-app counts as not looked at in 6+ months
             return true
         }
         let sixMonthsSeconds: TimeInterval = 60 * 60 * 24 * 182
