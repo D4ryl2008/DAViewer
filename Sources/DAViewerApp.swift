@@ -2,12 +2,16 @@ import SwiftUI
 
 @main
 struct DAViewerApp: App {
-    @StateObject private var auth = AuthManager.shared
+    @StateObject private var authManager = AuthManager()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(auth)
+                .environmentObject(authManager)
+                .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    authManager.handleCallback(url: url)
+                }
         }
     }
 }
