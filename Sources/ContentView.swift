@@ -87,6 +87,12 @@ struct LoginView: View {
                         .cornerRadius(12)
                 }
                 .padding(.horizontal, 32)
+
+                Button(action: { auth.openInExternalBrowser() }) {
+                    Text("Open Sign-In in Browser")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.green)
+                }
             }
 
             if let error = auth.errorMessage {
@@ -875,7 +881,6 @@ struct FavouritesView: View {
             statusText = "Loading oldest favourites..."
             defer { isLoading = false; statusText = nil }
 
-            // Fetch deeper offsets to reach older saved items
             let sampleOffsets = [200, 600, 1200, 2000, 3500, 5000, 7500, 10000, 12000]
             var collected = chronologicalFavourites
             var seen = Set(collected.map { $0.deviationid })
@@ -894,7 +899,6 @@ struct FavouritesView: View {
             displayedFavourites = Array(collected.reversed())
 
         case .notViewed6Months:
-            // Scan across pages & deeper offsets so older unviewed favourites surface
             if chronologicalFavourites.count < 200 {
                 await fetchBackgroundSample(offsets: [24, 96, 300, 900, 2000, 4500, 8000, 11500])
             }
@@ -952,7 +956,6 @@ struct FavouritesView: View {
         }
     }
 
-    // True deep randomization across 12,000+ favourites (and growing)
     private func randomizeAcrossAll12kPlus() async {
         guard !isLoading else { return }
         isLoading = true
@@ -960,7 +963,6 @@ struct FavouritesView: View {
         statusText = "Sampling random offsets across your 12k+ favourites..."
         defer { isLoading = false }
 
-        // Pick 12 genuinely random offsets across [0, maxKnownOffset]
         let upperBound = max(maxKnownOffset, 12500)
         var randomOffsets: [Int] = [0]
         for _ in 0..<12 {
@@ -987,7 +989,6 @@ struct FavouritesView: View {
             deepRandomPool.append(item)
         }
 
-        // Prefer items not just shown in the previous random roll so it cycles broadly
         let combinedPool = mergeUnique(freshBatch, with: deepRandomPool.shuffled())
         let unseenInSession = combinedPool.filter { !recentlyShownRandomIDs.contains($0.deviationid) }
         let ordered = (unseenInSession + combinedPool.filter { recentlyShownRandomIDs.contains($0.deviationid) })
