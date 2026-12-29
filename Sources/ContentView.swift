@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import AVKit
+import UIKit
 
 struct SelectedUser: Identifiable {
     let id = UUID()
@@ -15,6 +16,7 @@ struct SimilarFeedLaunch: Identifiable {
 struct FullScreenPostLaunch: Identifiable {
     let id = UUID()
     let deviation: Deviation
+    let initialPageIndex: Int = 0
 }
 
 enum FavouriteSortFilter: String, CaseIterable, Identifiable {
@@ -165,22 +167,146 @@ struct VideoDeviationPlayer: View {
     }
 }
 
+struct ZoomableArtworkView: UIViewRepresentable {
+    let image: UIImage
+    var onSingleTap: (() -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSingleTap: onSingleTap)
+    }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scrollView = UIScrollView()
+        scrollView.delegate = context.coordinator
+        scrollView.minimumZoomScale = 1.0
+        scrollView.maximumZoomScale = 5.0
+        scrollView.bouncesZoom = true
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.backgroundColor = .black
+
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = true
+        scrollView.addSubview(imageView)
+        context.coordinator.imageView = imageView
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        scrollView.addGestureRecognizer(singleTap)
+
+        return scrollView
+    }
+
+    func updateUIView(_ scrollView: UIScrollView, context: Context) {
+        context.coordinator.onSingleTap = onSingleTap
+        guard let imageView = context.coordinator.imageView else { return }
+        imageView.image = image
+        context.coordinator.layoutImage(in: scrollView, image: image)
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var imageView: UIImageView?
+        var onSingleTap: (() -> Void)?
+        private var lastSize: CGSize = .zero
+
+        init(onSingleTap: (() -> Void)?) {
+            self.onSingleTap = onSingleTap
+        }
+
+        func layoutImage(in scrollView: UIScrollView, image: UIImage) {
+            guard scrollView.bounds.size != .zero else { return }
+            let bounds = scrollView.bounds.size
+            let imgSize = image.size
+            guard imgSize.width > 0, imgSize.height > 0 else { return }
+
+            let scale = min(bounds.width / imgSize.width, bounds.height / imgSize.height)
+            let fittedSize = CGSize(width: imgSize.width * scale, height: imgSize.height * scale)
+
+            if scrollView.zoomScale == 1.0 || lastSize != bounds {
+                imageView?.frame = CGRect(origin: .zero, size: fittedSize)
+                scrollView.contentSize = fittedSize
+                centerImage(in: scrollView)
+                lastSize = bounds
+            }
+        }
+
+        private func centerImage(in scrollView: UIScrollView) {
+            guard let imageView = imageView else { return }
+            let boundsSize = scrollView.bounds.size
+            let frameSize = imageView.frame.size
+
+            let horizontalInset = max(0, (boundsSize.width - frameSize.width) / 2)
+            let verticalInset = max(0, (boundsSize.height - frameSize.height) / 2)
+            scrollView.contentInset = UIEdgeInsets(
+                top: verticalInset,
+                left: horizontalInset,
+                bottom: verticalInset,
+                right: horizontalInset
+            )
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            centerImage(in: scrollView)
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let scrollView = gesture.view as? UIScrollView else { return }
+            if scrollView.zoomScale > 1.05 {
+                scrollView.setZoomScale(1.0, animated: true)
+            } else {
+                let point = gesture.location(in: imageView)
+                let targetScale: CGFloat = 2.5
+                let width = scrollView.bounds.size.width / targetScale
+                let height = scrollView.bounds.size.height / targetScale
+                let rect = CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height)
+                scrollView.zoom(to: rect, animated: true)
+            }
+        }
+
+        @objc func handleSingleTap() {
+            onSingleTap?()
+        }
+    }
+}
+
 struct RemoteArtworkView: View {
     let deviation: Deviation?
     let url: URL?
     var contentMode: ContentMode = .fit
     var allowAnimation: Bool = true
     var heightHint: CGFloat? = nil
+    var enablePinchZoom: Bool = false
+    var onLoadedImage: ((UIImage) -> Void)? = nil
 
     @State private var staticImage: UIImage?
     @State private var isLoading = true
 
-    init(deviation: Deviation? = nil, url: URL? = nil, contentMode: ContentMode = .fit, allowAnimation: Bool = true, heightHint: CGFloat? = nil) {
+    init(
+        deviation: Deviation? = nil,
+        url: URL? = nil,
+        contentMode: ContentMode = .fit,
+        allowAnimation: Bool = true,
+        heightHint: CGFloat? = nil,
+        enablePinchZoom: Bool = false,
+        onLoadedImage: ((UIImage) -> Void)? = nil
+    ) {
         self.deviation = deviation
         self.url = url ?? deviation?.fullImageURL ?? deviation?.bestThumbURL
         self.contentMode = contentMode
         self.allowAnimation = allowAnimation
         self.heightHint = heightHint
+        self.enablePinchZoom = enablePinchZoom
+        self.onLoadedImage = onLoadedImage
     }
 
     var body: some View {
@@ -192,9 +318,14 @@ struct RemoteArtworkView: View {
                 GIFWebView(url: gifURL)
                     .frame(height: heightHint ?? 280)
             } else if let img = staticImage {
-                Image(uiImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
+                if enablePinchZoom {
+                    ZoomableArtworkView(image: img)
+                        .frame(maxWidth: .infinity, minHeight: heightHint ?? 360, maxHeight: heightHint ?? 560)
+                } else {
+                    Image(uiImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                }
             } else if isLoading {
                 Rectangle()
                     .fill(Color(.systemGray5))
@@ -234,6 +365,7 @@ struct RemoteArtworkView: View {
         if let cached = ImageCache.shared.object(forKey: cacheKey) {
             self.staticImage = cached
             self.isLoading = false
+            onLoadedImage?(cached)
             return
         }
 
@@ -244,6 +376,7 @@ struct RemoteArtworkView: View {
             if let decoded = UIImage(data: data) {
                 ImageCache.shared.setObject(decoded, forKey: cacheKey)
                 self.staticImage = decoded
+                onLoadedImage?(decoded)
             }
         } catch {}
         self.isLoading = false
@@ -276,14 +409,117 @@ struct PaidPadlockBadge: View {
     }
 }
 
+struct DeviationPagesCarousel: View {
+    let deviation: Deviation
+    @Binding var currentPage: Int
+    var allowAnimation: Bool = true
+    var heightHint: CGFloat? = nil
+    var enablePinchZoom: Bool = false
+    var onTapPage: ((Int) -> Void)? = nil
+
+    private var pages: [URL] {
+        deviation.pageURLs
+    }
+
+    var body: some View {
+        let pageList = pages.isEmpty ? [deviation.fullImageURL ?? deviation.bestThumbURL].compactMap { $0 } : pages
+
+        if pageList.count <= 1 {
+            RemoteArtworkView(
+                deviation: deviation,
+                url: pageList.first,
+                contentMode: .fit,
+                allowAnimation: allowAnimation,
+                heightHint: heightHint,
+                enablePinchZoom: enablePinchZoom
+            )
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !enablePinchZoom {
+                    onTapPage?(0)
+                }
+            }
+        } else {
+            ZStack(alignment: .bottom) {
+                TabView(selection: $currentPage) {
+                    ForEach(Array(pageList.enumerated()), id: \.offset) { idx, pageURL in
+                        RemoteArtworkView(
+                            deviation: idx == 0 ? deviation : nil,
+                            url: pageURL,
+                            contentMode: .fit,
+                            allowAnimation: idx == 0 ? allowAnimation : false,
+                            heightHint: heightHint,
+                            enablePinchZoom: enablePinchZoom
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if !enablePinchZoom {
+                                onTapPage?(idx)
+                            }
+                        }
+                        .tag(idx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: heightHint ?? 380)
+
+                HStack(spacing: 8) {
+                    Text("\(currentPage + 1) / \(pageList.count)")
+                        .font(.caption2.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.68))
+                        .clipShape(Capsule())
+                }
+                .padding(.bottom, 10)
+            }
+        }
+    }
+}
+
 struct FullScreenPostView: View {
     let deviation: Deviation
+    let initialPageIndex: Int
     let isFaved: Bool
     let isFollowing: Bool
     let onToggleFavourite: () -> Void
     let onToggleFollow: () -> Void
     let onOpenAuthor: (String) -> Void
     @Environment(\.dismiss) var dismiss
+
+    @State private var currentPage: Int
+    @State private var extraPages: [URL] = []
+    @EnvironmentObject var auth: AuthManager
+
+    init(
+        deviation: Deviation,
+        initialPageIndex: Int = 0,
+        isFaved: Bool,
+        isFollowing: Bool,
+        onToggleFavourite: @escaping () -> Void,
+        onToggleFollow: @escaping () -> Void,
+        onOpenAuthor: @escaping (String) -> Void
+    ) {
+        self.deviation = deviation
+        self.initialPageIndex = initialPageIndex
+        self.isFaved = isFaved
+        self.isFollowing = isFollowing
+        self.onToggleFavourite = onToggleFavourite
+        self.onToggleFollow = onToggleFollow
+        self.onOpenAuthor = onOpenAuthor
+        _currentPage = State(initialValue: initialPageIndex)
+    }
+
+    private var allPages: [URL] {
+        var merged = deviation.pageURLs
+        for u in extraPages where !merged.contains(u) {
+            merged.append(u)
+        }
+        return merged
+    }
 
     var body: some View {
         NavigationStack {
@@ -293,14 +529,41 @@ struct FullScreenPostView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         ZStack(alignment: .topTrailing) {
-                            RemoteArtworkView(
-                                deviation: deviation,
-                                url: deviation.fullImageURL ?? deviation.bestThumbURL,
-                                contentMode: .fit,
-                                allowAnimation: !deviation.isPaidOrLocked,
-                                heightHint: deviation.isVideo || deviation.isGIF ? 420 : nil
-                            )
-                            .frame(maxWidth: .infinity)
+                            let pages = allPages
+                            if pages.count > 1 {
+                                VStack(spacing: 8) {
+                                    TabView(selection: $currentPage) {
+                                        ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageURL in
+                                            RemoteArtworkView(
+                                                deviation: idx == 0 ? deviation : nil,
+                                                url: pageURL,
+                                                contentMode: .fit,
+                                                allowAnimation: idx == 0 && !deviation.isPaidOrLocked,
+                                                heightHint: 480,
+                                                enablePinchZoom: !deviation.isVideo && !deviation.isGIF
+                                            )
+                                            .tag(idx)
+                                        }
+                                    }
+                                    .tabViewStyle(.page(indexDisplayMode: .automatic))
+                                    .frame(height: 500)
+
+                                    Text("Page \(currentPage + 1) of \(pages.count) • Pinch to zoom, double-tap to reset")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 14)
+                                }
+                            } else {
+                                RemoteArtworkView(
+                                    deviation: deviation,
+                                    url: pages.first ?? deviation.fullImageURL ?? deviation.bestThumbURL,
+                                    contentMode: .fit,
+                                    allowAnimation: !deviation.isPaidOrLocked,
+                                    heightHint: deviation.isVideo || deviation.isGIF ? 420 : 480,
+                                    enablePinchZoom: !deviation.isVideo && !deviation.isGIF
+                                )
+                                .frame(maxWidth: .infinity)
+                            }
 
                             if deviation.isPaidOrLocked {
                                 PaidPadlockBadge(text: deviation.lockBadgeText, compact: false)
@@ -375,6 +638,12 @@ struct FullScreenPostView: View {
         .onAppear {
             ViewHistoryTracker.recordView(deviationId: deviation.deviationid)
         }
+        .task(id: deviation.deviationid) {
+            let fetched = await DeviantArtAPI.fetchDeviationPageURLs(deviationId: deviation.deviationid, auth: auth)
+            if !fetched.isEmpty {
+                extraPages = fetched
+            }
+        }
     }
 }
 
@@ -386,10 +655,16 @@ struct DeviationCardView: View {
     let onToggleFavourite: () -> Void
     let onToggleFollow: () -> Void
     let onOpenAuthor: (String) -> Void
-    var onOpenFullScreen: (() -> Void)? = nil
+    var onOpenFullScreen: ((Int) -> Void)? = nil
     @EnvironmentObject var auth: AuthManager
     @State private var fetchedDescription: String?
+    @State private var extraPageURLs: [URL] = []
+    @State private var currentPage = 0
     @State private var isExpanded = false
+
+    private var effectiveItem: Deviation {
+        extraPageURLs.isEmpty ? item : item.withAdditionalPageURLs(extraPageURLs)
+    }
 
     private var displayDescription: String {
         if !item.plainDescription.isEmpty {
@@ -435,6 +710,16 @@ struct DeviationCardView: View {
                         .font(.subheadline.bold())
                 }
 
+                if effectiveItem.isMultiPage {
+                    Text("\(effectiveItem.pageURLs.count) PAGES")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.purple.opacity(0.3))
+                        .foregroundColor(.purple)
+                        .cornerRadius(4)
+                }
+
                 if item.isVideo {
                     Text("VIDEO")
                         .font(.caption2.bold())
@@ -473,18 +758,16 @@ struct DeviationCardView: View {
             .padding(.horizontal, 12)
 
             ZStack(alignment: .topTrailing) {
-                RemoteArtworkView(
-                    deviation: item,
-                    url: item.fullImageURL ?? item.bestThumbURL,
-                    contentMode: .fit,
-                    allowAnimation: !item.isPaidOrLocked
+                DeviationPagesCarousel(
+                    deviation: effectiveItem,
+                    currentPage: $currentPage,
+                    allowAnimation: !item.isPaidOrLocked,
+                    heightHint: effectiveItem.isMultiPage ? 360 : nil,
+                    onTapPage: { pageIdx in
+                        ViewHistoryTracker.recordView(deviationId: item.deviationid)
+                        onOpenFullScreen?(pageIdx)
+                    }
                 )
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                    onOpenFullScreen?()
-                }
 
                 if item.isPaidOrLocked {
                     PaidPadlockBadge(text: item.lockBadgeText, compact: false)
@@ -504,7 +787,7 @@ struct DeviationCardView: View {
                     .font(.headline)
                     .onTapGesture {
                         ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                        onOpenFullScreen?()
+                        onOpenFullScreen?(currentPage)
                     }
 
                 if !displayDescription.isEmpty {
@@ -539,8 +822,15 @@ struct DeviationCardView: View {
         .cornerRadius(12)
         .padding(.horizontal, 8)
         .task(id: item.deviationid) {
+            async let descTask = DeviantArtAPI.fetchDeviationDescription(deviationId: item.deviationid, auth: auth)
+            async let pagesTask = DeviantArtAPI.fetchDeviationPageURLs(deviationId: item.deviationid, auth: auth)
+
             if item.plainDescription.isEmpty && fetchedDescription == nil {
-                fetchedDescription = await DeviantArtAPI.fetchDeviationDescription(deviationId: item.deviationid, auth: auth)
+                fetchedDescription = await descTask
+            }
+            let pages = await pagesTask
+            if !pages.isEmpty {
+                extraPageURLs = pages
             }
         }
     }
@@ -593,8 +883,8 @@ struct HomeView: View {
                             onOpenAuthor: { username in
                                 selectedUser = SelectedUser(username: username)
                             },
-                            onOpenFullScreen: {
-                                fullScreenPost = FullScreenPostLaunch(deviation: item)
+                            onOpenFullScreen: { pageIdx in
+                                fullScreenPost = FullScreenPostLaunch(deviation: item, initialPageIndex: pageIdx)
                             }
                         )
                         .onAppear {
@@ -634,6 +924,7 @@ struct HomeView: View {
                 let authorName = launch.deviation.author?.username ?? ""
                 FullScreenPostView(
                     deviation: launch.deviation,
+                    initialPageIndex: launch.initialPageIndex,
                     isFaved: isItemFaved(launch.deviation),
                     isFollowing: followingUsernames.contains(authorName.lowercased()),
                     onToggleFavourite: {
@@ -1101,8 +1392,8 @@ struct SimilarFeedView: View {
                             onOpenAuthor: { username in
                                 selectedUser = SelectedUser(username: username)
                             },
-                            onOpenFullScreen: {
-                                fullScreenPost = FullScreenPostLaunch(deviation: item)
+                            onOpenFullScreen: { pageIdx in
+                                fullScreenPost = FullScreenPostLaunch(deviation: item, initialPageIndex: pageIdx)
                             }
                         )
                         .onAppear {
@@ -1144,6 +1435,7 @@ struct SimilarFeedView: View {
                 let authorName = launch.deviation.author?.username ?? ""
                 FullScreenPostView(
                     deviation: launch.deviation,
+                    initialPageIndex: launch.initialPageIndex,
                     isFaved: isItemFaved(launch.deviation),
                     isFollowing: followingUsernames.contains(authorName.lowercased()),
                     onToggleFavourite: {
@@ -1321,6 +1613,9 @@ struct UserGalleryView: View {
     @State private var rawDeviations: [Deviation] = []
     @State private var displayedDeviations: [Deviation] = []
     @State private var sortOrder: ProfileSortOrder = .newest
+    @State private var nextOffset: Int = 0
+    @State private var hasMore: Bool = true
+    @State private var isLoading: Bool = false
     @State private var favedIDs: Set<String> = []
     @State private var unfavedIDs: Set<String> = []
     @State private var followingUsernames: Set<String> = []
@@ -1358,7 +1653,17 @@ struct UserGalleryView: View {
                         ViewHistoryTracker.recordView(deviationId: item.deviationid)
                         similarLaunch = SimilarFeedLaunch(seedDeviation: item)
                     }
+                    .onAppear {
+                        if item == rawDeviations.last && hasMore && !isLoading {
+                            Task { await loadMoreGallery() }
+                        }
+                    }
                 }
+            }
+
+            if isLoading {
+                ProgressView()
+                    .padding()
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -1387,12 +1692,13 @@ struct UserGalleryView: View {
         }
         .navigationTitle(username)
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            await refreshGallery()
+        }
         .task {
-            do {
-                let res = try await DeviantArtAPI.fetchUserGallery(username: username, auth: auth)
-                rawDeviations = res.safeResults
-                recomputeSortedGallery()
-            } catch {}
+            if rawDeviations.isEmpty {
+                await refreshGallery()
+            }
         }
         .sheet(item: $similarLaunch) { launch in
             SimilarFeedView(
@@ -1402,6 +1708,34 @@ struct UserGalleryView: View {
                 followingUsernames: $followingUsernames
             )
         }
+    }
+
+    private func refreshGallery() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let res = try await DeviantArtAPI.fetchUserGallery(username: username, auth: auth, offset: 0, limit: 24)
+            rawDeviations = res.safeResults
+            nextOffset = res.next_offset ?? res.safeResults.count
+            hasMore = res.has_more ?? (res.safeResults.count >= 24)
+            recomputeSortedGallery()
+        } catch {}
+    }
+
+    private func loadMoreGallery() async {
+        guard !isLoading, hasMore else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let res = try await DeviantArtAPI.fetchUserGallery(username: username, auth: auth, offset: nextOffset, limit: 24)
+            let existingIDs = Set(rawDeviations.map(\.deviationid))
+            let newItems = res.safeResults.filter { !existingIDs.contains($0.deviationid) }
+            rawDeviations.append(contentsOf: newItems)
+            nextOffset = res.next_offset ?? (nextOffset + newItems.count)
+            hasMore = res.has_more ?? (!newItems.isEmpty)
+            recomputeSortedGallery()
+        } catch {}
     }
 
     private func relevanceScore(for item: Deviation, index: Int) -> Int {
