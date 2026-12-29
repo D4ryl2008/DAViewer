@@ -20,7 +20,9 @@ jobs:
 
       - name: Build Unsigned App
         run: |
-          xcodebuild -project DAViewer.xcodeproj \
+          set -euo pipefail
+          xcodebuild \
+            -project DAViewer.xcodeproj \
             -scheme DAViewer \
             -configuration Release \
             -sdk iphoneos \
@@ -31,9 +33,20 @@ jobs:
 
       - name: Package IPA
         run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/DAViewer.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: $APP_PATH not found. Listing build/Build/Products:"
+            find build/Build/Products -maxdepth 3 || true
+            exit 1
+          fi
+
+          rm -rf Payload DAViewer.ipa
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/DAViewer.app Payload/
-          zip -r DAViewer.ipa Payload
+          cp -R "$APP_PATH" Payload/
+          ls -lh Payload/DAViewer.app
+          zip -qry DAViewer.ipa Payload
+          ls -lh DAViewer.ipa
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
