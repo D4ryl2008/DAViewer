@@ -286,7 +286,7 @@ struct RemoteArtworkView: View {
     var allowAnimation: Bool = true
     var heightHint: CGFloat? = nil
     var enablePinchZoom: Bool = false
-    var onLoadedImage: ((UIImage) -> Void)? = nil
+    var onLoadedImage: (@MainActor (UIImage) -> Void)? = nil
 
     @State private var staticImage: UIImage?
     @State private var isLoading = true
@@ -298,7 +298,7 @@ struct RemoteArtworkView: View {
         allowAnimation: Bool = true,
         heightHint: CGFloat? = nil,
         enablePinchZoom: Bool = false,
-        onLoadedImage: ((UIImage) -> Void)? = nil
+        onLoadedImage: (@MainActor (UIImage) -> Void)? = nil
     ) {
         self.deviation = deviation
         self.url = url ?? deviation?.fullImageURL ?? deviation?.bestThumbURL
@@ -354,6 +354,7 @@ struct RemoteArtworkView: View {
         }
     }
 
+    @MainActor
     private func loadImage() async {
         guard let targetURL = url else {
             isLoading = false
@@ -383,7 +384,7 @@ struct RemoteArtworkView: View {
     }
 }
 
-final class ImageCache {
+final class ImageCache: @unchecked Sendable {
     static let shared = NSCache<NSString, UIImage>()
 }
 
