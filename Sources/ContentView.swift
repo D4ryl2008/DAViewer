@@ -16,7 +16,12 @@ struct SimilarFeedLaunch: Identifiable {
 struct FullScreenPostLaunch: Identifiable {
     let id = UUID()
     let deviation: Deviation
-    let initialPageIndex: Int = 0
+    let initialPageIndex: Int
+
+    init(deviation: Deviation, initialPageIndex: Int = 0) {
+        self.deviation = deviation
+        self.initialPageIndex = initialPageIndex
+    }
 }
 
 enum FavouriteSortFilter: String, CaseIterable, Identifiable {
