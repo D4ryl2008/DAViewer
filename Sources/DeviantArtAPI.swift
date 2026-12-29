@@ -8,6 +8,8 @@ struct DeviationMetadataItem: Codable {
     let deviationid: String?
     let title: String?
     let description: String?
+    let pages: [DeviationPageMedia]?
+    let additional_images: [DeviationPageMedia]?
 }
 
 class DeviantArtAPI {
@@ -89,6 +91,30 @@ class DeviantArtAPI {
         }
 
         return try await fetchHomeFeed(auth: auth, offset: offset)
+    }
+
+    static func fetchDeviationPageURLs(deviationId: String, auth: AuthManager) async -> [URL] {
+        do {
+            let res: DeviationMetadataListResponse = try await request(
+                endpoint: "/deviation/metadata",
+                queryItems: [
+                    URLQueryItem(name: "deviationids[]", value: deviationId),
+                    URLQueryItem(name: "mature_content", value: "true")
+                ],
+                auth: auth
+            )
+            guard let item = res.metadata?.first else { return [] }
+            let rawPages = (item.pages ?? []) + (item.additional_images ?? [])
+            var out: [URL] = []
+            for p in rawPages {
+                if let u = p.resolvedURL, !out.contains(u) {
+                    out.append(u)
+                }
+            }
+            return out
+        } catch {
+            return []
+        }
     }
 
     static func fetchDeviationDescription(deviationId: String, auth: AuthManager) async -> String? {
@@ -208,13 +234,13 @@ class DeviantArtAPI {
         )
     }
 
-    static func fetchUserGallery(username: String, auth: AuthManager, offset: Int = 0) async throws -> DeviationListResponse {
+    static func fetchUserGallery(username: String, auth: AuthManager, offset: Int = 0, limit: Int = 24) async throws -> DeviationListResponse {
         return try await request(
             endpoint: "/gallery/all",
             queryItems: [
                 URLQueryItem(name: "username", value: username),
                 URLQueryItem(name: "offset", value: "\(offset)"),
-                URLQueryItem(name: "limit", value: "24"),
+                URLQueryItem(name: "limit", value: "\(limit)"),
                 URLQueryItem(name: "mature_content", value: "true"),
                 URLQueryItem(name: "ext_description", value: "true"),
                 URLQueryItem(name: "ext_preload", value: "true")
