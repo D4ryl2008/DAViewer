@@ -17,6 +17,18 @@ struct DeviationListResponse: Codable {
     }
 }
 
+struct DeviationPageMedia: Codable, Hashable {
+    let src: String?
+    let url: String?
+    let width: Int?
+    let height: Int?
+
+    var resolvedURL: URL? {
+        let raw = (src?.isEmpty == false ? src : url) ?? ""
+        return URL(string: raw)
+    }
+}
+
 struct Deviation: Identifiable, Hashable {
     let deviationid: String
     let title: String?
@@ -33,6 +45,7 @@ struct Deviation: Identifiable, Hashable {
     let preview: DeviationMedia?
     let thumbs: [DeviationMedia]?
     let videos: [DeviationVideo]?
+    let extraPageURLs: [URL]
 
     var id: String { deviationid }
 
@@ -146,6 +159,46 @@ struct Deviation: Identifiable, Hashable {
         }
         return nil
     }
+
+    var pageURLs: [URL] {
+        var urls: [URL] = []
+        if let primary = fullImageURL ?? bestThumbURL {
+            urls.append(primary)
+        }
+        for pageURL in extraPageURLs where !urls.contains(pageURL) {
+            urls.append(pageURL)
+        }
+        return urls
+    }
+
+    var isMultiPage: Bool {
+        pageURLs.count > 1
+    }
+
+    func withAdditionalPageURLs(_ urls: [URL]) -> Deviation {
+        var merged = extraPageURLs
+        for u in urls where !merged.contains(u) && u != fullImageURL {
+            merged.append(u)
+        }
+        return Deviation(
+            deviationid: deviationid,
+            title: title,
+            url: url,
+            description: description,
+            excerpt: excerpt,
+            category: category,
+            is_mature: is_mature,
+            is_favourited: is_favourited,
+            detectedPaid: detectedPaid,
+            lockLabel: lockLabel,
+            author: author,
+            content: content,
+            preview: preview,
+            thumbs: thumbs,
+            videos: videos,
+            extraPageURLs: merged
+        )
+    }
 }
 
 extension Deviation: Codable {
@@ -168,6 +221,12 @@ extension Deviation: Codable {
         case preview
         case thumbs
         case videos
+        case pages
+        case additional_images
+        case panels
+        case gallery
+        case files
+        case media
     }
 
     init(from decoder: Decoder) throws {
@@ -195,6 +254,25 @@ extension Deviation: Codable {
         self.preview = try? c.decodeIfPresent(DeviationMedia.self, forKey: .preview)
         self.thumbs = try? c.decodeIfPresent([DeviationMedia].self, forKey: .thumbs)
         self.videos = try? c.decodeIfPresent([DeviationVideo].self, forKey: .videos)
+
+        var collectedPages: [URL] = []
+        let pageKeys: [CodingKeys] = [.pages, .additional_images, .panels, .gallery, .files, .media]
+        for key in pageKeys {
+            if let mediaArray = try? c.decodeIfPresent([DeviationPageMedia].self, forKey: key) {
+                for item in mediaArray {
+                    if let u = item.resolvedURL, !collectedPages.contains(u) {
+                        collectedPages.append(u)
+                    }
+                }
+            } else if let stringArray = try? c.decodeIfPresent([String].self, forKey: key) {
+                for s in stringArray {
+                    if let u = URL(string: s), !collectedPages.contains(u) {
+                        collectedPages.append(u)
+                    }
+                }
+            }
+        }
+        self.extraPageURLs = collectedPages
 
         let purchasable = (try? c.decodeIfPresent(Bool.self, forKey: .is_purchasable)) ?? false
         let locked = (try? c.decodeIfPresent(Bool.self, forKey: .is_locked)) ?? false
@@ -234,6 +312,9 @@ extension Deviation: Codable {
         try c.encodeIfPresent(preview, forKey: .preview)
         try c.encodeIfPresent(thumbs, forKey: .thumbs)
         try c.encodeIfPresent(videos, forKey: .videos)
+        if !extraPageURLs.isEmpty {
+            try c.encode(extraPageURLs.map(\.absoluteString), forKey: .pages)
+        }
     }
 }
 
