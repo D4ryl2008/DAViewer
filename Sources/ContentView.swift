@@ -172,29 +172,6 @@ struct VideoDeviationPlayer: View {
     }
 }
 
-struct DeviationWebCarouselView: UIViewRepresentable {
-    let pageURL: URL
-
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.allowsInlineMediaPlayback = true
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-        webView.scrollView.isScrollEnabled = true
-        webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.backgroundColor = .black
-        return webView
-    }
-
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        if webView.url != pageURL {
-            webView.load(URLRequest(url: pageURL))
-        }
-    }
-}
-
 // MARK: - Always-Fit Zoomable Artwork View
 final class ZoomingScrollView: UIScrollView {
     weak var artworkImageView: UIImageView?
@@ -339,7 +316,7 @@ struct RemoteArtworkView: View {
     var allowAnimation: Bool = true
     var heightHint: CGFloat? = nil
     var enablePinchZoom: Bool = false
-    var onOpenSlidesFallback: (() -> Void)? = nil
+    var externalPageURL: URL? = nil
     var onLoadedImage: (@MainActor (UIImage) -> Void)? = nil
 
     @State private var staticImage: UIImage?
@@ -353,7 +330,7 @@ struct RemoteArtworkView: View {
         allowAnimation: Bool = true,
         heightHint: CGFloat? = nil,
         enablePinchZoom: Bool = false,
-        onOpenSlidesFallback: (() -> Void)? = nil,
+        externalPageURL: URL? = nil,
         onLoadedImage: (@MainActor (UIImage) -> Void)? = nil
     ) {
         self.deviation = deviation
@@ -362,7 +339,7 @@ struct RemoteArtworkView: View {
         self.allowAnimation = allowAnimation
         self.heightHint = heightHint
         self.enablePinchZoom = enablePinchZoom
-        self.onOpenSlidesFallback = onOpenSlidesFallback
+        self.externalPageURL = externalPageURL
         self.onLoadedImage = onLoadedImage
     }
 
@@ -407,9 +384,9 @@ struct RemoteArtworkView: View {
                                 }
                                 .buttonStyle(.bordered)
 
-                                if let onOpenSlidesFallback {
-                                    Button(action: onOpenSlidesFallback) {
-                                        Label("Slides", systemImage: "safari")
+                                if let extURL = externalPageURL {
+                                    Link(destination: extURL) {
+                                        Label("Open Website", systemImage: "safari")
                                             .font(.caption.bold())
                                     }
                                     .buttonStyle(.borderedProminent)
@@ -497,18 +474,21 @@ struct MultiPageBadge: View {
     var compact: Bool = false
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Image(systemName: "square.stack.fill")
                 .font(compact ? .caption2.bold() : .caption.bold())
-            if count > 1 && !compact {
-                Text("\(count)")
+            if compact {
+                Text("SLIDES")
+                    .font(.caption2.bold())
+            } else {
+                Text(count > 1 ? "SLIDES (\(count))" : "SLIDES")
                     .font(.caption2.bold())
             }
         }
         .foregroundColor(.white)
-        .padding(.horizontal, compact ? 6 : 7)
+        .padding(.horizontal, compact ? 6 : 8)
         .padding(.vertical, 4)
-        .background(Color.black.opacity(0.75))
+        .background(Color.black.opacity(0.78))
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .shadow(radius: 2)
     }
@@ -526,6 +506,13 @@ struct DeviationPagesCarousel: View {
         deviation.pageURLs
     }
 
+    private var websiteURL: URL? {
+        if let raw = deviation.url, let u = URL(string: raw) {
+            return u
+        }
+        return URL(string: "https://www.deviantart.com/deviation/\(deviation.deviationid)")
+    }
+
     var body: some View {
         let pageList = pages.isEmpty ? [deviation.fullImageURL ?? deviation.bestThumbURL].compactMap { $0 } : pages
 
@@ -536,7 +523,8 @@ struct DeviationPagesCarousel: View {
                 contentMode: .fit,
                 allowAnimation: allowAnimation,
                 heightHint: heightHint,
-                enablePinchZoom: enablePinchZoom
+                enablePinchZoom: enablePinchZoom,
+                externalPageURL: websiteURL
             )
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -555,7 +543,8 @@ struct DeviationPagesCarousel: View {
                             contentMode: .fit,
                             allowAnimation: idx == 0 ? allowAnimation : false,
                             heightHint: heightHint,
-                            enablePinchZoom: enablePinchZoom
+                            enablePinchZoom: enablePinchZoom,
+                            externalPageURL: websiteURL
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
@@ -573,7 +562,7 @@ struct DeviationPagesCarousel: View {
                 HStack(spacing: 6) {
                     Image(systemName: "square.stack.fill")
                         .font(.caption2.bold())
-                    Text("\(currentPage + 1) / \(pageList.count)")
+                    Text("SLIDES \(currentPage + 1) / \(pageList.count)")
                         .font(.caption2.bold())
                 }
                 .foregroundColor(.white)
@@ -599,7 +588,6 @@ struct FullScreenPostView: View {
 
     @State private var currentPage: Int
     @State private var extraPages: [URL] = []
-    @State private var showWebSlides: Bool
     @State private var fetchDebug: String = ""
     @EnvironmentObject var auth: AuthManager
 
@@ -620,7 +608,6 @@ struct FullScreenPostView: View {
         self.onToggleFollow = onToggleFollow
         self.onOpenAuthor = onOpenAuthor
         _currentPage = State(initialValue: initialPageIndex)
-        _showWebSlides = State(initialValue: deviation.is_mature == true || deviation.isMultiPage)
     }
 
     private var allPages: [URL] {
@@ -635,7 +622,7 @@ struct FullScreenPostView: View {
         return merged
     }
 
-    private var webCarouselURL: URL? {
+    private var websiteURL: URL? {
         if let raw = deviation.url, let u = URL(string: raw) {
             return u
         }
@@ -650,22 +637,11 @@ struct FullScreenPostView: View {
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            Picker("Viewer", selection: $showWebSlides) {
-                                Text("Native").tag(false)
-                                Text("Slides").tag(true)
-                            }
-                            .pickerStyle(.segmented)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 6)
-
                             let mediaHeight = max(420, geo.size.height * 0.72)
                             let pages = allPages
 
                             ZStack(alignment: .topTrailing) {
-                                if showWebSlides, let webURL = webCarouselURL {
-                                    DeviationWebCarouselView(pageURL: webURL)
-                                        .frame(width: geo.size.width, height: mediaHeight)
-                                } else if pages.count > 1 {
+                                if pages.count > 1 {
                                     VStack(spacing: 8) {
                                         TabView(selection: $currentPage) {
                                             ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageURL in
@@ -676,9 +652,7 @@ struct FullScreenPostView: View {
                                                     allowAnimation: idx == 0 && !deviation.isPaidOrLocked,
                                                     heightHint: mediaHeight,
                                                     enablePinchZoom: false,
-                                                    onOpenSlidesFallback: {
-                                                        showWebSlides = true
-                                                    }
+                                                    externalPageURL: websiteURL
                                                 )
                                                 .frame(width: geo.size.width, height: mediaHeight)
                                                 .tag(idx)
@@ -690,7 +664,7 @@ struct FullScreenPostView: View {
                                         HStack(spacing: 6) {
                                             Image(systemName: "square.stack.fill")
                                                 .font(.caption2)
-                                            Text("Page \(currentPage + 1) of \(pages.count) • Swipe for pages")
+                                            Text("Slide \(currentPage + 1) of \(pages.count) • Swipe for pages")
                                                 .font(.caption2)
                                         }
                                         .foregroundColor(.secondary)
@@ -704,9 +678,7 @@ struct FullScreenPostView: View {
                                         allowAnimation: !deviation.isPaidOrLocked,
                                         heightHint: mediaHeight,
                                         enablePinchZoom: !deviation.isVideo && !deviation.isGIF,
-                                        onOpenSlidesFallback: {
-                                            showWebSlides = true
-                                        }
+                                        externalPageURL: websiteURL
                                     )
                                     .frame(width: geo.size.width, height: mediaHeight)
                                 }
@@ -715,20 +687,8 @@ struct FullScreenPostView: View {
                                     if deviation.isPaidOrLocked {
                                         PaidPadlockBadge(text: deviation.lockBadgeText, compact: false)
                                     }
-                                    if pages.count > 1 {
-                                        MultiPageBadge(count: pages.count, compact: false)
-                                    }
-                                    Button(action: { showWebSlides.toggle() }) {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: showWebSlides ? "photo" : "safari")
-                                            Text(showWebSlides ? "Native" : "Slides")
-                                        }
-                                        .font(.caption2.bold())
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .background(Color.black.opacity(0.75))
-                                        .clipShape(Capsule())
+                                    if deviation.isMultiPage || pages.count > 1 {
+                                        MultiPageBadge(count: max(pages.count, deviation.pageURLs.count), compact: false)
                                     }
                                 }
                                 .padding(12)
@@ -777,6 +737,23 @@ struct FullScreenPostView: View {
                                 Text(deviation.title ?? "Untitled")
                                     .font(.title3.bold())
                                     .foregroundColor(.white)
+
+                                if let extURL = websiteURL {
+                                    Link(destination: extURL) {
+                                        Label(
+                                            (deviation.isMultiPage || allPages.count > 1)
+                                                ? "Open Slides on DeviantArt"
+                                                : "Open Post on DeviantArt",
+                                            systemImage: "safari"
+                                        )
+                                        .font(.subheadline.bold())
+                                        .foregroundColor(.black)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(Color.green)
+                                        .cornerRadius(10)
+                                    }
+                                }
 
                                 if !fetchDebug.isEmpty {
                                     Text(fetchDebug)
@@ -855,6 +832,13 @@ struct DeviationCardView: View {
 
     private var needsExpandToggle: Bool {
         displayDescription.count > 130 || displayDescription.components(separatedBy: .newlines).count > 3
+    }
+
+    private var websiteURL: URL? {
+        if let raw = item.url, let u = URL(string: raw) {
+            return u
+        }
+        return URL(string: "https://www.deviantart.com/deviation/\(item.deviationid)")
     }
 
     var body: some View {
@@ -962,12 +946,24 @@ struct DeviationCardView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(item.title ?? "Untitled")
-                    .font(.headline)
-                    .onTapGesture {
-                        ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                        onOpenFullScreen?(effectiveItem, currentPage)
+                HStack(alignment: .top) {
+                    Text(item.title ?? "Untitled")
+                        .font(.headline)
+                        .onTapGesture {
+                            ViewHistoryTracker.recordView(deviationId: item.deviationid)
+                            onOpenFullScreen?(effectiveItem, currentPage)
+                        }
+
+                    Spacer()
+
+                    if effectiveItem.isMultiPage, let extURL = websiteURL {
+                        Link(destination: extURL) {
+                            Label("Slides", systemImage: "safari")
+                                .font(.caption2.bold())
+                                .foregroundColor(.green)
+                        }
                     }
+                }
 
                 if !displayDescription.isEmpty {
                     Text(displayDescription)
