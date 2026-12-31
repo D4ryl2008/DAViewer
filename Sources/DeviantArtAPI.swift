@@ -8,8 +8,25 @@ struct DeviationMetadataItem: Codable {
     let deviationid: String?
     let title: String?
     let description: String?
+    let url: String?
     let pages: [DeviationPageMedia]?
     let additional_images: [DeviationPageMedia]?
+}
+
+struct DeviationPageMedia: Codable {
+    let src: String?
+    let url: String?
+    let image_url: String?
+    let fullsize_url: String?
+
+    var resolvedURL: URL? {
+        for candidate in [fullsize_url, image_url, url, src] {
+            if let str = candidate, !str.isEmpty, let parsed = URL(string: str) {
+                return parsed
+            }
+        }
+        return nil
+    }
 }
 
 class DeviantArtAPI {
@@ -94,6 +111,10 @@ class DeviantArtAPI {
     }
 
     static func fetchDeviationPageURLs(deviationId: String, auth: AuthManager) async -> [URL] {
+        var out: [URL] = []
+        var pageWebURL: URL?
+
+        // 1. Try OAuth metadata first
         do {
             let res: DeviationMetadataListResponse = try await request(
                 endpoint: "/deviation/metadata",
@@ -103,18 +124,78 @@ class DeviantArtAPI {
                 ],
                 auth: auth
             )
-            guard let item = res.metadata?.first else { return [] }
-            let rawPages = (item.pages ?? []) + (item.additional_images ?? [])
-            var out: [URL] = []
-            for p in rawPages {
-                if let u = p.resolvedURL, !out.contains(u) {
+            if let item = res.metadata?.first {
+                if let rawURL = item.url, let parsed = URL(string: rawURL) {
+                    pageWebURL = parsed
+                }
+                let rawPages = (item.pages ?? []) + (item.additional_images ?? [])
+                for p in rawPages {
+                    if let u = p.resolvedURL, !out.contains(u) {
+                        out.append(u)
+                    }
+                }
+            }
+        } catch {}
+
+        // 2. Fallback: fetch the public deviation HTML and extract multi-image CDN URLs
+        let fallbackURL = pageWebURL ?? URL(string: "https://www.deviantart.com/deviation/\(deviationId)")
+        if out.count <= 1, let targetURL = fallbackURL {
+            if let scraped = await scrapeDeviationImageURLs(from: targetURL) {
+                for u in scraped where !out.contains(u) {
                     out.append(u)
                 }
             }
-            return out
-        } catch {
-            return []
         }
+
+        return out
+    }
+
+    private static func scrapeDeviationImageURLs(from pageURL: URL) async -> [URL]? {
+        var req = URLRequest(url: pageURL)
+        req.timeoutInterval = 12
+        req.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent"
+        )
+
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        let unescaped = html
+            .replacingOccurrences(of: "\\/", with: "/")
+            .replacingOccurrences(of: "\\u002F", with: "/")
+            .replacingOccurrences(of: "&amp;", with: "&")
+
+        // Match DeviantArt CDN image URLs (images-wixmp-edasta / wixmp)
+        let pattern = #"https?://(?:images-wixmp-edasta\.wixmp\.com|wixmp\.com)/[^\s"'<>\\)]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>\\)]*)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
+            return nil
+        }
+
+        let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
+        let matches = regex.matches(in: unescaped, options: [], range: range)
+
+        var results: [URL] = []
+        var seenBase = Set<String>()
+
+        for match in matches {
+            guard let r = Range(match.range, in: unescaped) else { continue }
+            let raw = String(unescaped[r])
+            // Skip tiny avatars / icons
+            if raw.contains("/avatars/") || raw.contains("/icons/") { continue }
+            guard let url = URL(string: raw) else { continue }
+
+            let baseKey = url.path
+            if seenBase.insert(baseKey).inserted {
+                results.append(url)
+            }
+        }
+
+        return results.isEmpty ? nil : results
     }
 
     static func fetchDeviationDescription(deviationId: String, auth: AuthManager) async -> String? {
