@@ -339,10 +339,12 @@ struct RemoteArtworkView: View {
     var allowAnimation: Bool = true
     var heightHint: CGFloat? = nil
     var enablePinchZoom: Bool = false
+    var onOpenSlidesFallback: (() -> Void)? = nil
     var onLoadedImage: (@MainActor (UIImage) -> Void)? = nil
 
     @State private var staticImage: UIImage?
     @State private var isLoading = true
+    @State private var loadFailed = false
 
     init(
         deviation: Deviation? = nil,
@@ -351,6 +353,7 @@ struct RemoteArtworkView: View {
         allowAnimation: Bool = true,
         heightHint: CGFloat? = nil,
         enablePinchZoom: Bool = false,
+        onOpenSlidesFallback: (() -> Void)? = nil,
         onLoadedImage: (@MainActor (UIImage) -> Void)? = nil
     ) {
         self.deviation = deviation
@@ -359,6 +362,7 @@ struct RemoteArtworkView: View {
         self.allowAnimation = allowAnimation
         self.heightHint = heightHint
         self.enablePinchZoom = enablePinchZoom
+        self.onOpenSlidesFallback = onOpenSlidesFallback
         self.onLoadedImage = onLoadedImage
     }
 
@@ -389,15 +393,29 @@ struct RemoteArtworkView: View {
                     .fill(Color(.systemGray5))
                     .frame(height: heightHint ?? 220)
                     .overlay(
-                        Button(action: {
-                            Task { await loadImage() }
-                        }) {
-                            VStack(spacing: 6) {
-                                Image(systemName: "arrow.clockwise")
-                                Text("Retry")
-                                    .font(.caption)
+                        VStack(spacing: 10) {
+                            Text(loadFailed ? "Slide unavailable" : "Failed to load")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+
+                            HStack(spacing: 10) {
+                                Button(action: {
+                                    Task { await loadImage() }
+                                }) {
+                                    Label("Retry", systemImage: "arrow.clockwise")
+                                        .font(.caption.bold())
+                                }
+                                .buttonStyle(.bordered)
+
+                                if let onOpenSlidesFallback {
+                                    Button(action: onOpenSlidesFallback) {
+                                        Label("Slides", systemImage: "safari")
+                                            .font(.caption.bold())
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.green)
+                                }
                             }
-                            .foregroundColor(.secondary)
                         }
                     )
             }
@@ -411,9 +429,11 @@ struct RemoteArtworkView: View {
     private func loadImage() async {
         guard let targetURL = url else {
             isLoading = false
+            loadFailed = true
             return
         }
         isLoading = true
+        loadFailed = false
 
         let cacheKey = targetURL.absoluteString as NSString
         if let cached = ImageCache.shared.object(forKey: cacheKey) {
@@ -426,13 +446,22 @@ struct RemoteArtworkView: View {
         do {
             var req = URLRequest(url: targetURL)
             req.cachePolicy = .returnCacheDataElseLoad
-            let (data, _) = try await URLSession.shared.data(for: req)
-            if let decoded = UIImage(data: data) {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                loadFailed = true
+                isLoading = false
+                return
+            }
+            if let decoded = UIImage(data: data), decoded.size.width > 1, decoded.size.height > 1 {
                 ImageCache.shared.setObject(decoded, forKey: cacheKey)
                 self.staticImage = decoded
                 onLoadedImage?(decoded)
+            } else {
+                loadFailed = true
             }
-        } catch {}
+        } catch {
+            loadFailed = true
+        }
         self.isLoading = false
     }
 }
@@ -595,9 +624,13 @@ struct FullScreenPostView: View {
     }
 
     private var allPages: [URL] {
-        var merged = deviation.pageURLs
-        for u in extraPages where !merged.contains(u) {
-            merged.append(u)
+        var merged: [URL] = []
+        var seenKeys = Set<String>()
+        for u in (deviation.pageURLs + extraPages) {
+            let key = (u.host ?? "") + u.path
+            if seenKeys.insert(key).inserted {
+                merged.append(u)
+            }
         }
         return merged
     }
@@ -642,7 +675,10 @@ struct FullScreenPostView: View {
                                                     contentMode: .fit,
                                                     allowAnimation: idx == 0 && !deviation.isPaidOrLocked,
                                                     heightHint: mediaHeight,
-                                                    enablePinchZoom: false
+                                                    enablePinchZoom: false,
+                                                    onOpenSlidesFallback: {
+                                                        showWebSlides = true
+                                                    }
                                                 )
                                                 .frame(width: geo.size.width, height: mediaHeight)
                                                 .tag(idx)
@@ -667,7 +703,10 @@ struct FullScreenPostView: View {
                                         contentMode: .fit,
                                         allowAnimation: !deviation.isPaidOrLocked,
                                         heightHint: mediaHeight,
-                                        enablePinchZoom: !deviation.isVideo && !deviation.isGIF
+                                        enablePinchZoom: !deviation.isVideo && !deviation.isGIF,
+                                        onOpenSlidesFallback: {
+                                            showWebSlides = true
+                                        }
                                     )
                                     .frame(width: geo.size.width, height: mediaHeight)
                                 }
@@ -776,8 +815,13 @@ struct FullScreenPostView: View {
                 auth: auth
             )
             fetchDebug = DeviantArtAPI.lastPageFetchDebug
-            if !fetched.isEmpty {
-                extraPages = fetched
+            let valid = fetched.filter { url in
+                guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+                let lower = url.absoluteString.lowercased()
+                return !lower.contains("blur") && !lower.contains("lqip") && !lower.contains("avatar")
+            }
+            if !valid.isEmpty {
+                extraPages = valid
             }
         }
     }
