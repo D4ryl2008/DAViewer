@@ -1111,33 +1111,36 @@ struct FavouritesView: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 2) {
                     ForEach(displayedFavourites) { item in
-                        ZStack(alignment: .topTrailing) {
-                            GeometryReader { geo in
-                                RemoteArtworkView(
-                                    deviation: item,
-                                    url: item.bestThumbURL ?? item.fullImageURL,
-                                    contentMode: .fill,
-                                    allowAnimation: false
-                                )
-                                .frame(width: geo.size.width, height: geo.size.width)
-                                .clipped()
-                            }
-                            .aspectRatio(1, contentMode: .fit)
-
-                            VStack(alignment: .trailing, spacing: 4) {
-                                if item.isPaidOrLocked {
-                                    PaidPadlockBadge(text: item.lockBadgeText, compact: true)
-                                }
-                                if item.isMultiPage {
-                                    MultiPageBadge(count: item.pageURLs.count, compact: true)
-                                }
-                            }
-                            .padding(5)
-                        }
-                        .onTapGesture {
+                        Button(action: {
                             ViewHistoryTracker.recordView(deviationId: item.deviationid)
                             similarLaunch = SimilarFeedLaunch(seedDeviation: item)
+                        }) {
+                            ZStack(alignment: .topTrailing) {
+                                GeometryReader { geo in
+                                    RemoteArtworkView(
+                                        deviation: item,
+                                        url: item.bestThumbURL ?? item.fullImageURL,
+                                        contentMode: .fill,
+                                        allowAnimation: false
+                                    )
+                                    .frame(width: geo.size.width, height: geo.size.width)
+                                    .clipped()
+                                }
+                                .aspectRatio(1, contentMode: .fit)
+
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    if item.isPaidOrLocked {
+                                        PaidPadlockBadge(text: item.lockBadgeText, compact: true)
+                                    }
+                                    if item.isMultiPage {
+                                        MultiPageBadge(count: item.pageURLs.count, compact: true)
+                                    }
+                                }
+                                .padding(5)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .onAppear {
                             if !isRandomMode && activeFilter == .newest && item == chronologicalFavourites.last && hasMore && !isLoading {
                                 Task { await loadMore() }
@@ -1704,33 +1707,36 @@ struct UserGalleryView: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(displayedDeviations) { item in
-                    ZStack(alignment: .topTrailing) {
-                        GeometryReader { geo in
-                            RemoteArtworkView(
-                                deviation: item,
-                                url: item.bestThumbURL ?? item.fullImageURL,
-                                contentMode: .fill,
-                                allowAnimation: false
-                            )
-                            .frame(width: geo.size.width, height: geo.size.width)
-                            .clipped()
-                        }
-                        .aspectRatio(1, contentMode: .fit)
-
-                        VStack(alignment: .trailing, spacing: 4) {
-                            if item.isPaidOrLocked {
-                                PaidPadlockBadge(text: item.lockBadgeText, compact: true)
-                            }
-                            if item.isMultiPage {
-                                MultiPageBadge(count: item.pageURLs.count, compact: true)
-                            }
-                        }
-                        .padding(5)
-                    }
-                    .onTapGesture {
+                    Button(action: {
                         ViewHistoryTracker.recordView(deviationId: item.deviationid)
                         similarLaunch = SimilarFeedLaunch(seedDeviation: item)
+                    }) {
+                        ZStack(alignment: .topTrailing) {
+                            GeometryReader { geo in
+                                RemoteArtworkView(
+                                    deviation: item,
+                                    url: item.bestThumbURL ?? item.fullImageURL,
+                                    contentMode: .fill,
+                                    allowAnimation: false
+                                )
+                                .frame(width: geo.size.width, height: geo.size.width)
+                                .clipped()
+                            }
+                            .aspectRatio(1, contentMode: .fit)
+
+                            VStack(alignment: .trailing, spacing: 4) {
+                                if item.isPaidOrLocked {
+                                    PaidPadlockBadge(text: item.lockBadgeText, compact: true)
+                                }
+                                if item.isMultiPage {
+                                    MultiPageBadge(count: item.pageURLs.count, compact: true)
+                                }
+                            }
+                            .padding(5)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .onAppear {
                         if item == rawDeviations.last && hasMore && !isLoading {
                             Task { await loadMoreGallery() }
