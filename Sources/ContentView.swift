@@ -172,6 +172,59 @@ struct VideoDeviationPlayer: View {
     }
 }
 
+// MARK: - Always-Fit Zoomable Artwork View
+final class ZoomingScrollView: UIScrollView {
+    weak var artworkImageView: UIImageView?
+    private var lastBoundsSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let imageView = artworkImageView,
+              let image = imageView.image,
+              bounds.size.width > 0,
+              bounds.size.height > 0,
+              image.size.width > 0,
+              image.size.height > 0 else { return }
+
+        if bounds.size != lastBoundsSize {
+            lastBoundsSize = bounds.size
+            resetToFit(image: image)
+        } else {
+            centerImage()
+        }
+    }
+
+    func resetToFit(image: UIImage) {
+        guard let imageView = artworkImageView,
+              bounds.size.width > 0,
+              bounds.size.height > 0,
+              image.size.width > 0,
+              image.size.height > 0 else { return }
+
+        setZoomScale(1.0, animated: false)
+        let scale = min(bounds.size.width / image.size.width, bounds.size.height / image.size.height)
+        let fittedSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+
+        imageView.transform = .identity
+        imageView.frame = CGRect(origin: .zero, size: fittedSize)
+        contentSize = fittedSize
+        contentOffset = .zero
+        centerImage()
+    }
+
+    func centerImage() {
+        guard let imageView = artworkImageView else { return }
+        let horizontalInset = max(0, (bounds.size.width - imageView.frame.size.width) / 2)
+        let verticalInset = max(0, (bounds.size.height - imageView.frame.size.height) / 2)
+        contentInset = UIEdgeInsets(
+            top: verticalInset,
+            left: horizontalInset,
+            bottom: verticalInset,
+            right: horizontalInset
+        )
+    }
+}
+
 struct ZoomableArtworkView: UIViewRepresentable {
     let image: UIImage
     var onSingleTap: (() -> Void)? = nil
@@ -180,20 +233,23 @@ struct ZoomableArtworkView: UIViewRepresentable {
         Coordinator(onSingleTap: onSingleTap)
     }
 
-    func makeUIView(context: Context) -> UIScrollView {
-        let scrollView = UIScrollView()
+    func makeUIView(context: Context) -> ZoomingScrollView {
+        let scrollView = ZoomingScrollView()
         scrollView.delegate = context.coordinator
         scrollView.minimumZoomScale = 1.0
         scrollView.maximumZoomScale = 5.0
+        scrollView.zoomScale = 1.0
         scrollView.bouncesZoom = true
         scrollView.showsVerticalScrollIndicator = false
         scrollView.showsHorizontalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.backgroundColor = .black
 
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleAspectFit
         imageView.isUserInteractionEnabled = true
         scrollView.addSubview(imageView)
+        scrollView.artworkImageView = imageView
         context.coordinator.imageView = imageView
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
@@ -208,52 +264,21 @@ struct ZoomableArtworkView: UIViewRepresentable {
         return scrollView
     }
 
-    func updateUIView(_ scrollView: UIScrollView, context: Context) {
+    func updateUIView(_ scrollView: ZoomingScrollView, context: Context) {
         context.coordinator.onSingleTap = onSingleTap
         guard let imageView = context.coordinator.imageView else { return }
-        imageView.image = image
-        context.coordinator.layoutImage(in: scrollView, image: image)
+        if imageView.image !== image {
+            imageView.image = image
+            scrollView.resetToFit(image: image)
+        }
     }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?
         var onSingleTap: (() -> Void)?
-        private var lastSize: CGSize = .zero
 
         init(onSingleTap: (() -> Void)?) {
             self.onSingleTap = onSingleTap
-        }
-
-        func layoutImage(in scrollView: UIScrollView, image: UIImage) {
-            guard scrollView.bounds.size != .zero else { return }
-            let bounds = scrollView.bounds.size
-            let imgSize = image.size
-            guard imgSize.width > 0, imgSize.height > 0 else { return }
-
-            let scale = min(bounds.width / imgSize.width, bounds.height / imgSize.height)
-            let fittedSize = CGSize(width: imgSize.width * scale, height: imgSize.height * scale)
-
-            if scrollView.zoomScale == 1.0 || lastSize != bounds {
-                imageView?.frame = CGRect(origin: .zero, size: fittedSize)
-                scrollView.contentSize = fittedSize
-                centerImage(in: scrollView)
-                lastSize = bounds
-            }
-        }
-
-        private func centerImage(in scrollView: UIScrollView) {
-            guard let imageView = imageView else { return }
-            let boundsSize = scrollView.bounds.size
-            let frameSize = imageView.frame.size
-
-            let horizontalInset = max(0, (boundsSize.width - frameSize.width) / 2)
-            let verticalInset = max(0, (boundsSize.height - frameSize.height) / 2)
-            scrollView.contentInset = UIEdgeInsets(
-                top: verticalInset,
-                left: horizontalInset,
-                bottom: verticalInset,
-                right: horizontalInset
-            )
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -261,11 +286,11 @@ struct ZoomableArtworkView: UIViewRepresentable {
         }
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
-            centerImage(in: scrollView)
+            (scrollView as? ZoomingScrollView)?.centerImage()
         }
 
         @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-            guard let scrollView = gesture.view as? UIScrollView else { return }
+            guard let scrollView = gesture.view as? ZoomingScrollView else { return }
             if scrollView.zoomScale > 1.05 {
                 scrollView.setZoomScale(1.0, animated: true)
             } else {
@@ -325,7 +350,7 @@ struct RemoteArtworkView: View {
             } else if let img = staticImage {
                 if enablePinchZoom {
                     ZoomableArtworkView(image: img)
-                        .frame(maxWidth: .infinity, minHeight: heightHint ?? 360, maxHeight: heightHint ?? 560)
+                        .frame(maxWidth: .infinity, maxHeight: heightHint ?? .infinity)
                 } else {
                     Image(uiImage: img)
                         .resizable()
@@ -408,9 +433,31 @@ struct PaidPadlockBadge: View {
         }
         .foregroundColor(.white)
         .padding(.horizontal, compact ? 6 : 8)
-        .padding(.vertical, compact ? 5 : 5)
+        .padding(.vertical, 5)
         .background(Color.orange.opacity(0.92))
         .clipShape(Capsule())
+        .shadow(radius: 2)
+    }
+}
+
+struct MultiPageBadge: View {
+    let count: Int
+    var compact: Bool = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "square.stack.fill")
+                .font(compact ? .caption2.bold() : .caption.bold())
+            if count > 1 && !compact {
+                Text("\(count)")
+                    .font(.caption2.bold())
+            }
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, compact ? 6 : 7)
+        .padding(.vertical, 4)
+        .background(Color.black.opacity(0.75))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
         .shadow(radius: 2)
     }
 }
@@ -471,15 +518,17 @@ struct DeviationPagesCarousel: View {
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .frame(height: heightHint ?? 380)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.stack.fill")
+                        .font(.caption2.bold())
                     Text("\(currentPage + 1) / \(pageList.count)")
                         .font(.caption2.bold())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.68))
-                        .clipShape(Capsule())
                 }
+                .foregroundColor(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.72))
+                .clipShape(Capsule())
                 .padding(.bottom, 10)
             }
         }
@@ -529,107 +578,121 @@ struct FullScreenPostView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
+            GeometryReader { geo in
+                ZStack {
+                    Color.black.ignoresSafeArea()
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ZStack(alignment: .topTrailing) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            let mediaHeight = max(420, geo.size.height * 0.72)
                             let pages = allPages
-                            if pages.count > 1 {
-                                VStack(spacing: 8) {
-                                    TabView(selection: $currentPage) {
-                                        ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageURL in
-                                            RemoteArtworkView(
-                                                deviation: idx == 0 ? deviation : nil,
-                                                url: pageURL,
-                                                contentMode: .fit,
-                                                allowAnimation: idx == 0 && !deviation.isPaidOrLocked,
-                                                heightHint: 480,
-                                                enablePinchZoom: !deviation.isVideo && !deviation.isGIF
-                                            )
-                                            .tag(idx)
-                                        }
-                                    }
-                                    .tabViewStyle(.page(indexDisplayMode: .automatic))
-                                    .frame(height: 500)
 
-                                    Text("Page \(currentPage + 1) of \(pages.count) • Pinch to zoom, double-tap to reset")
-                                        .font(.caption2)
+                            ZStack(alignment: .topTrailing) {
+                                if pages.count > 1 {
+                                    VStack(spacing: 8) {
+                                        TabView(selection: $currentPage) {
+                                            ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageURL in
+                                                RemoteArtworkView(
+                                                    deviation: idx == 0 ? deviation : nil,
+                                                    url: pageURL,
+                                                    contentMode: .fit,
+                                                    allowAnimation: idx == 0 && !deviation.isPaidOrLocked,
+                                                    heightHint: mediaHeight,
+                                                    enablePinchZoom: !deviation.isVideo && !deviation.isGIF
+                                                )
+                                                .frame(width: geo.size.width, height: mediaHeight)
+                                                .tag(idx)
+                                            }
+                                        }
+                                        .tabViewStyle(.page(indexDisplayMode: .automatic))
+                                        .frame(height: mediaHeight)
+
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "square.stack.fill")
+                                                .font(.caption2)
+                                            Text("Page \(currentPage + 1) of \(pages.count) • Swipe for pages • Pinch or double-tap to zoom")
+                                                .font(.caption2)
+                                        }
                                         .foregroundColor(.secondary)
                                         .padding(.horizontal, 14)
-                                }
-                            } else {
-                                RemoteArtworkView(
-                                    deviation: deviation,
-                                    url: pages.first ?? deviation.fullImageURL ?? deviation.bestThumbURL,
-                                    contentMode: .fit,
-                                    allowAnimation: !deviation.isPaidOrLocked,
-                                    heightHint: deviation.isVideo || deviation.isGIF ? 420 : 480,
-                                    enablePinchZoom: !deviation.isVideo && !deviation.isGIF
-                                )
-                                .frame(maxWidth: .infinity)
-                            }
-
-                            if deviation.isPaidOrLocked {
-                                PaidPadlockBadge(text: deviation.lockBadgeText, compact: false)
-                                    .padding(12)
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 10) {
-                                AsyncImage(url: URL(string: deviation.author?.usericon ?? "")) { img in
-                                    img.resizable().scaledToFill()
-                                } placeholder: {
-                                    Color.gray.opacity(0.3)
-                                }
-                                .frame(width: 34, height: 34)
-                                .clipShape(Circle())
-
-                                if let username = deviation.author?.username, !username.isEmpty {
-                                    Button(action: {
-                                        dismiss()
-                                        onOpenAuthor(username)
-                                    }) {
-                                        Text(username)
-                                            .font(.headline)
-                                            .foregroundColor(.white)
                                     }
+                                } else {
+                                    RemoteArtworkView(
+                                        deviation: deviation,
+                                        url: pages.first ?? deviation.fullImageURL ?? deviation.bestThumbURL,
+                                        contentMode: .fit,
+                                        allowAnimation: !deviation.isPaidOrLocked,
+                                        heightHint: mediaHeight,
+                                        enablePinchZoom: !deviation.isVideo && !deviation.isGIF
+                                    )
+                                    .frame(width: geo.size.width, height: mediaHeight)
+                                }
 
-                                    Button(action: onToggleFollow) {
-                                        Text(isFollowing ? "Following" : "Follow")
-                                            .font(.caption.bold())
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(isFollowing ? Color.gray.opacity(0.35) : Color.green)
-                                            .foregroundColor(isFollowing ? .white : .black)
-                                            .clipShape(Capsule())
+                                VStack(alignment: .trailing, spacing: 6) {
+                                    if deviation.isPaidOrLocked {
+                                        PaidPadlockBadge(text: deviation.lockBadgeText, compact: false)
+                                    }
+                                    if pages.count > 1 {
+                                        MultiPageBadge(count: pages.count, compact: false)
                                     }
                                 }
+                                .padding(12)
+                            }
 
-                                Spacer()
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 10) {
+                                    AsyncImage(url: URL(string: deviation.author?.usericon ?? "")) { img in
+                                        img.resizable().scaledToFill()
+                                    } placeholder: {
+                                        Color.gray.opacity(0.3)
+                                    }
+                                    .frame(width: 34, height: 34)
+                                    .clipShape(Circle())
 
-                                Button(action: onToggleFavourite) {
-                                    Image(systemName: isFaved ? "star.fill" : "star")
-                                        .foregroundColor(isFaved ? .yellow : .white)
-                                        .font(.title2)
+                                    if let username = deviation.author?.username, !username.isEmpty {
+                                        Button(action: {
+                                            dismiss()
+                                            onOpenAuthor(username)
+                                        }) {
+                                            Text(username)
+                                                .font(.headline)
+                                                .foregroundColor(.white)
+                                        }
+
+                                        Button(action: onToggleFollow) {
+                                            Text(isFollowing ? "Following" : "Follow")
+                                                .font(.caption.bold())
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(isFollowing ? Color.gray.opacity(0.35) : Color.green)
+                                                .foregroundColor(isFollowing ? .white : .black)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+
+                                    Spacer()
+
+                                    Button(action: onToggleFavourite) {
+                                        Image(systemName: isFaved ? "star.fill" : "star")
+                                            .foregroundColor(isFaved ? .yellow : .white)
+                                            .font(.title2)
+                                    }
+                                }
+
+                                Text(deviation.title ?? "Untitled")
+                                    .font(.title3.bold())
+                                    .foregroundColor(.white)
+
+                                if !deviation.plainDescription.isEmpty {
+                                    Text(deviation.plainDescription)
+                                        .font(.body)
+                                        .foregroundColor(.white.opacity(0.9))
+                                        .textSelection(.enabled)
                                 }
                             }
-
-                            Text(deviation.title ?? "Untitled")
-                                .font(.title3.bold())
-                                .foregroundColor(.white)
-
-                            if !deviation.plainDescription.isEmpty {
-                                Text(deviation.plainDescription)
-                                    .font(.body)
-                                    .foregroundColor(.white.opacity(0.9))
-                                    .textSelection(.enabled)
-                            }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 24)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 24)
                     }
                 }
             }
@@ -661,7 +724,7 @@ struct DeviationCardView: View {
     let onToggleFavourite: () -> Void
     let onToggleFollow: () -> Void
     let onOpenAuthor: (String) -> Void
-    var onOpenFullScreen: ((Int) -> Void)? = nil
+    var onOpenFullScreen: ((Deviation, Int) -> Void)? = nil
     @EnvironmentObject var auth: AuthManager
     @State private var fetchedDescription: String?
     @State private var extraPageURLs: [URL] = []
@@ -717,13 +780,7 @@ struct DeviationCardView: View {
                 }
 
                 if effectiveItem.isMultiPage {
-                    Text("\(effectiveItem.pageURLs.count) PAGES")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.purple.opacity(0.3))
-                        .foregroundColor(.purple)
-                        .cornerRadius(4)
+                    MultiPageBadge(count: effectiveItem.pageURLs.count, compact: false)
                 }
 
                 if item.isVideo {
@@ -771,14 +828,19 @@ struct DeviationCardView: View {
                     heightHint: effectiveItem.isMultiPage ? 360 : nil,
                     onTapPage: { pageIdx in
                         ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                        onOpenFullScreen?(pageIdx)
+                        onOpenFullScreen?(effectiveItem, pageIdx)
                     }
                 )
 
-                if item.isPaidOrLocked {
-                    PaidPadlockBadge(text: item.lockBadgeText, compact: false)
-                        .padding(10)
+                VStack(alignment: .trailing, spacing: 6) {
+                    if item.isPaidOrLocked {
+                        PaidPadlockBadge(text: item.lockBadgeText, compact: false)
+                    }
+                    if effectiveItem.isMultiPage {
+                        MultiPageBadge(count: effectiveItem.pageURLs.count, compact: true)
+                    }
                 }
+                .padding(10)
             }
 
             if item.isPaidOrLocked {
@@ -793,7 +855,7 @@ struct DeviationCardView: View {
                     .font(.headline)
                     .onTapGesture {
                         ViewHistoryTracker.recordView(deviationId: item.deviationid)
-                        onOpenFullScreen?(currentPage)
+                        onOpenFullScreen?(effectiveItem, currentPage)
                     }
 
                 if !displayDescription.isEmpty {
@@ -889,8 +951,8 @@ struct HomeView: View {
                             onOpenAuthor: { username in
                                 selectedUser = SelectedUser(username: username)
                             },
-                            onOpenFullScreen: { pageIdx in
-                                fullScreenPost = FullScreenPostLaunch(deviation: item, initialPageIndex: pageIdx)
+                            onOpenFullScreen: { effectiveItem, pageIdx in
+                                fullScreenPost = FullScreenPostLaunch(deviation: effectiveItem, initialPageIndex: pageIdx)
                             }
                         )
                         .onAppear {
@@ -1062,10 +1124,15 @@ struct FavouritesView: View {
                             }
                             .aspectRatio(1, contentMode: .fit)
 
-                            if item.isPaidOrLocked {
-                                PaidPadlockBadge(text: item.lockBadgeText, compact: true)
-                                    .padding(5)
+                            VStack(alignment: .trailing, spacing: 4) {
+                                if item.isPaidOrLocked {
+                                    PaidPadlockBadge(text: item.lockBadgeText, compact: true)
+                                }
+                                if item.isMultiPage {
+                                    MultiPageBadge(count: item.pageURLs.count, compact: true)
+                                }
                             }
+                            .padding(5)
                         }
                         .onTapGesture {
                             ViewHistoryTracker.recordView(deviationId: item.deviationid)
@@ -1398,8 +1465,8 @@ struct SimilarFeedView: View {
                             onOpenAuthor: { username in
                                 selectedUser = SelectedUser(username: username)
                             },
-                            onOpenFullScreen: { pageIdx in
-                                fullScreenPost = FullScreenPostLaunch(deviation: item, initialPageIndex: pageIdx)
+                            onOpenFullScreen: { effectiveItem, pageIdx in
+                                fullScreenPost = FullScreenPostLaunch(deviation: effectiveItem, initialPageIndex: pageIdx)
                             }
                         )
                         .onAppear {
@@ -1650,10 +1717,15 @@ struct UserGalleryView: View {
                         }
                         .aspectRatio(1, contentMode: .fit)
 
-                        if item.isPaidOrLocked {
-                            PaidPadlockBadge(text: item.lockBadgeText, compact: true)
-                                .padding(5)
+                        VStack(alignment: .trailing, spacing: 4) {
+                            if item.isPaidOrLocked {
+                                PaidPadlockBadge(text: item.lockBadgeText, compact: true)
+                            }
+                            if item.isMultiPage {
+                                MultiPageBadge(count: item.pageURLs.count, compact: true)
+                            }
                         }
+                        .padding(5)
                     }
                     .onTapGesture {
                         ViewHistoryTracker.recordView(deviationId: item.deviationid)
