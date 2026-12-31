@@ -14,6 +14,10 @@ class DeviantArtAPI {
         let metadata: [Item]?
     }
 
+    private struct OEmbedResponse: Decodable {
+        let url: String?
+    }
+
     static func getUsername(auth: AuthManager) async throws -> String {
         if let cached = cachedUsername, !cached.isEmpty {
             return cached
@@ -95,6 +99,7 @@ class DeviantArtAPI {
         var out: [URL] = []
         var pageWebURL: URL?
 
+        // 1. OAuth metadata
         do {
             let res: MetadataResponse = try await request(
                 endpoint: "/deviation/metadata",
@@ -117,25 +122,54 @@ class DeviantArtAPI {
             }
         } catch {}
 
+        // 2. Public HTML / embedded state scraping
         let fallbackURL = pageWebURL ?? URL(string: "https://www.deviantart.com/deviation/\(deviationId)")
         if out.count <= 1, let targetURL = fallbackURL {
-            if let scraped = await scrapeDeviationImageURLs(from: targetURL) {
+            if let scraped = await scrapeDeviationImageURLs(from: targetURL, auth: auth) {
                 for u in scraped where !out.contains(u) {
                     out.append(u)
                 }
             }
         }
 
+        // 3. oEmbed fallback if still empty
+        if out.isEmpty, let targetURL = fallbackURL {
+            if let oembedURL = await fetchOEmbedImageURL(for: targetURL) {
+                out.append(oembedURL)
+            }
+        }
+
         return out
     }
 
-    private static func scrapeDeviationImageURLs(from pageURL: URL) async -> [URL]? {
+    private static func fetchOEmbedImageURL(for pageURL: URL) async -> URL? {
+        var comps = URLComponents(string: "https://backend.deviantart.com/oembed")
+        comps?.queryItems = [URLQueryItem(name: "url", value: pageURL.absoluteString)]
+        guard let url = comps?.url else { return nil }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(OEmbedResponse.self, from: data),
+              let raw = decoded.url,
+              let parsed = URL(string: raw) else {
+            return nil
+        }
+        return parsed
+    }
+
+    private static func scrapeDeviationImageURLs(from pageURL: URL, auth: AuthManager) async -> [URL]? {
         var req = URLRequest(url: pageURL)
         req.timeoutInterval = 12
         req.setValue(
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
             forHTTPHeaderField: "User-Agent"
         )
+        if let token = await auth.accessToken, !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
 
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               let http = response as? HTTPURLResponse,
@@ -147,9 +181,11 @@ class DeviantArtAPI {
         let unescaped = html
             .replacingOccurrences(of: "\\/", with: "/")
             .replacingOccurrences(of: "\\u002F", with: "/")
+            .replacingOccurrences(of: "\\u0026", with: "&")
             .replacingOccurrences(of: "&amp;", with: "&")
 
-        let pattern = #"https?://(?:images-wixmp-edasta\.wixmp\.com|wixmp\.com)/[^\s"'<>\\)]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>\\)]*)?"#
+        // Match wixmp CDNs and DeviantArt media hosts
+        let pattern = #"https?://[a-zA-Z0-9\-]*(?:wixmp|deviantart)\.[a-zA-Z0-9\.\-]+/[^\s"'<>\\)\]]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^\s"'<>\\)\]]*)?"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
             return nil
         }
@@ -158,16 +194,20 @@ class DeviantArtAPI {
         let matches = regex.matches(in: unescaped, options: [], range: range)
 
         var results: [URL] = []
-        var seenBase = Set<String>()
+        var seenKeys = Set<String>()
 
         for match in matches {
             guard let r = Range(match.range, in: unescaped) else { continue }
             let raw = String(unescaped[r])
-            if raw.contains("/avatars/") || raw.contains("/icons/") { continue }
+            let lower = raw.lowercased()
+            if lower.contains("/avatars/") || lower.contains("/icons/") || lower.contains("/badges/") || lower.contains("/emojis/") {
+                continue
+            }
             guard let url = URL(string: raw) else { continue }
 
-            let baseKey = url.path
-            if seenBase.insert(baseKey).inserted {
+            // Deduplicate resized variants of the same underlying file when possible
+            let pathKey = url.path.components(separatedBy: "/v1/").first ?? url.path
+            if seenKeys.insert(pathKey).inserted {
                 results.append(url)
             }
         }
