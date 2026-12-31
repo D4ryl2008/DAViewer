@@ -98,6 +98,58 @@ class DeviantArtAPI {
         return try await fetchHomeFeed(auth: auth, offset: offset)
     }
 
+    private static func assetKey(for url: URL) -> String {
+        ((url.host ?? "") + url.path).lowercased()
+    }
+
+    private static func isBlockedSlideURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            return true
+        }
+        let lower = url.absoluteString.lowercased()
+        let blockedTokens = [
+            "/avatars/",
+            "/icons/",
+            "/badges/",
+            "/emojis/",
+            "/stickers/",
+            "blur",
+            "lqip",
+            "placeholder",
+            "sprite",
+            "avatar",
+            "favicon",
+            "logo",
+            "watermark",
+            "/v1/fill/w_20",
+            "/v1/fill/w_30",
+            "/v1/fill/w_40",
+            "/v1/fill/w_50",
+            "/v1/fill/w_60",
+            "/v1/fill/w_80",
+            "/v1/fill/w_100"
+        ]
+        return blockedTokens.contains { lower.contains($0) }
+    }
+
+    private static func mergeUniqueSlides(_ existing: [URL], with candidates: [URL]) -> [URL] {
+        var out: [URL] = []
+        var seenKeys = Set<String>()
+
+        for u in existing where !isBlockedSlideURL(u) {
+            if seenKeys.insert(assetKey(for: u)).inserted {
+                out.append(u)
+            }
+        }
+        for u in candidates where !isBlockedSlideURL(u) {
+            let key = assetKey(for: u)
+            if seenKeys.insert(key).inserted {
+                out.append(u)
+            }
+        }
+        return out
+    }
+
     static func fetchDeviationPageURLs(deviationId: String, pageURL: String? = nil, auth: AuthManager) async -> [URL] {
         var out: [URL] = []
         var resolvedWebURL: URL? = pageURL.flatMap { URL(string: $0) }
@@ -118,11 +170,8 @@ class DeviantArtAPI {
                     resolvedWebURL = parsed
                 }
                 let rawPages = (item.pages ?? []) + (item.additional_images ?? [])
-                for p in rawPages {
-                    if let u = p.resolvedURL, !out.contains(u) {
-                        out.append(u)
-                    }
-                }
+                let resolved = rawPages.compactMap(\.resolvedURL)
+                out = mergeUniqueSlides(out, with: resolved)
                 if !out.isEmpty {
                     sourcesUsed.append("meta(\(out.count))")
                 }
@@ -134,9 +183,7 @@ class DeviantArtAPI {
         if out.count <= 1, let url = targetURL {
             if let scraped = await scrapeDeviationImageURLs(from: url) {
                 let before = out.count
-                for u in scraped where !out.contains(u) {
-                    out.append(u)
-                }
+                out = mergeUniqueSlides(out, with: scraped)
                 if out.count > before {
                     sourcesUsed.append("html(\(out.count - before))")
                 }
@@ -146,15 +193,16 @@ class DeviantArtAPI {
         // 3. JS-rendered WebView fallback for multi-slide posts
         if out.count <= 1, let url = targetURL {
             let rendered = await SlideWebExtractor.shared.extractSlides(from: url)
-            if rendered.count > out.count {
-                out = rendered
-                sourcesUsed.append("webview(\(rendered.count))")
+            let filtered = mergeUniqueSlides([], with: rendered)
+            if filtered.count > out.count {
+                out = filtered
+                sourcesUsed.append("webview(\(filtered.count))")
             }
         }
 
         // 4. oEmbed fallback if still empty
         if out.isEmpty, let url = targetURL {
-            if let oembedURL = await fetchOEmbedImageURL(for: url) {
+            if let oembedURL = await fetchOEmbedImageURL(for: url), !isBlockedSlideURL(oembedURL) {
                 out.append(oembedURL)
                 sourcesUsed.append("oembed(1)")
             }
@@ -224,11 +272,9 @@ class DeviantArtAPI {
         for match in regex.matches(in: text, options: [], range: range) {
             guard let r = Range(match.range, in: text) else { continue }
             let raw = String(text[r])
-            let lower = raw.lowercased()
-            if lower.contains("/avatars/") || lower.contains("/icons/") || lower.contains("/badges/") || lower.contains("/emojis/") {
-                continue
-            }
-            guard let url = URL(string: raw), seenExact.insert(url.absoluteString).inserted else { continue }
+            guard let url = URL(string: raw), !isBlockedSlideURL(url) else { continue }
+            let key = assetKey(for: url)
+            guard seenExact.insert(key).inserted else { continue }
             results.append(url)
         }
     }
@@ -404,7 +450,6 @@ private final class SlideWebExtractor: NSObject, WKNavigationDelegate {
     private var timeoutTask: Task<Void, Never>?
 
     func extractSlides(from pageURL: URL) async -> [URL] {
-        // Cancel any in-flight extraction cleanly
         timeoutTask?.cancel()
         if let prev = continuation {
             continuation = nil
@@ -456,11 +501,45 @@ private final class SlideWebExtractor: NSObject, WKNavigationDelegate {
 
         let js = """
         (() => {
+          const blocked = [
+            '/avatars/', '/icons/', '/badges/', '/emojis/', '/stickers/',
+            'blur', 'lqip', 'placeholder', 'sprite', 'avatar', 'favicon', 'logo', 'watermark'
+          ];
           const imgs = Array.from(document.querySelectorAll('img'));
-          const urls = imgs
-            .map(i => i.currentSrc || i.src || '')
-            .filter(u => u && (u.includes('wixmp') || u.includes('deviantart')) && !u.includes('/avatars/') && !u.includes('/icons/'));
-          return [...new Set(urls)];
+          const byKey = new Map();
+
+          for (const img of imgs) {
+            const u = img.currentSrc || img.src || '';
+            if (!u || (!u.includes('wixmp') && !u.includes('deviantart'))) continue;
+            const lower = u.toLowerCase();
+            if (blocked.some(t => lower.includes(t))) continue;
+
+            const nw = img.naturalWidth || 0;
+            const nh = img.naturalHeight || 0;
+            const rect = img.getBoundingClientRect();
+            const w = Math.max(nw, rect.width || 0);
+            const h = Math.max(nh, rect.height || 0);
+            if (w < 220 || h < 220) continue;
+
+            const style = window.getComputedStyle(img);
+            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.25) {
+              continue;
+            }
+
+            let key = u;
+            try {
+              const parsed = new URL(u);
+              key = parsed.host.toLowerCase() + parsed.pathname.toLowerCase();
+            } catch (_) {}
+
+            const score = nw * nh;
+            const prev = byKey.get(key);
+            if (!prev || score > prev.score) {
+              byKey.set(key, { url: u, score });
+            }
+          }
+
+          return Array.from(byKey.values()).map(x => x.url);
         })();
         """
 
