@@ -570,7 +570,8 @@ struct FullScreenPostView: View {
 
     @State private var currentPage: Int
     @State private var extraPages: [URL] = []
-    @State private var showWebSlides = false
+    @State private var showWebSlides: Bool
+    @State private var fetchDebug: String = ""
     @EnvironmentObject var auth: AuthManager
 
     init(
@@ -590,6 +591,7 @@ struct FullScreenPostView: View {
         self.onToggleFollow = onToggleFollow
         self.onOpenAuthor = onOpenAuthor
         _currentPage = State(initialValue: initialPageIndex)
+        _showWebSlides = State(initialValue: deviation.is_mature == true || deviation.isMultiPage)
     }
 
     private var allPages: [URL] {
@@ -615,6 +617,14 @@ struct FullScreenPostView: View {
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
+                            Picker("Viewer", selection: $showWebSlides) {
+                                Text("Native").tag(false)
+                                Text("Slides").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 6)
+
                             let mediaHeight = max(420, geo.size.height * 0.72)
                             let pages = allPages
 
@@ -729,6 +739,12 @@ struct FullScreenPostView: View {
                                     .font(.title3.bold())
                                     .foregroundColor(.white)
 
+                                if !fetchDebug.isEmpty {
+                                    Text(fetchDebug)
+                                        .font(.caption2.monospaced())
+                                        .foregroundColor(.secondary)
+                                }
+
                                 if !deviation.plainDescription.isEmpty {
                                     Text(deviation.plainDescription)
                                         .font(.body)
@@ -759,6 +775,7 @@ struct FullScreenPostView: View {
                 pageURL: deviation.url,
                 auth: auth
             )
+            fetchDebug = DeviantArtAPI.lastPageFetchDebug
             if !fetched.isEmpty {
                 extraPages = fetched
             }
