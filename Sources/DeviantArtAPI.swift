@@ -1,37 +1,18 @@
 import Foundation
 
-struct DeviationMetadataListResponse: Codable {
-    let metadata: [DeviationMetadataItem]?
-}
-
-struct DeviationMetadataItem: Codable {
-    let deviationid: String?
-    let title: String?
-    let description: String?
-    let url: String?
-    let pages: [DeviationPageMedia]?
-    let additional_images: [DeviationPageMedia]?
-}
-
-struct DeviationPageMedia: Codable {
-    let src: String?
-    let url: String?
-    let image_url: String?
-    let fullsize_url: String?
-
-    var resolvedURL: URL? {
-        for candidate in [fullsize_url, image_url, url, src] {
-            if let str = candidate, !str.isEmpty, let parsed = URL(string: str) {
-                return parsed
-            }
-        }
-        return nil
-    }
-}
-
 class DeviantArtAPI {
     static let baseURL = "https://www.deviantart.com/api/v1/oauth2"
     private static var cachedUsername: String?
+
+    private struct MetadataResponse: Decodable {
+        struct Item: Decodable {
+            let description: String?
+            let url: String?
+            let pages: [DeviationPageMedia]?
+            let additional_images: [DeviationPageMedia]?
+        }
+        let metadata: [Item]?
+    }
 
     static func getUsername(auth: AuthManager) async throws -> String {
         if let cached = cachedUsername, !cached.isEmpty {
@@ -114,9 +95,8 @@ class DeviantArtAPI {
         var out: [URL] = []
         var pageWebURL: URL?
 
-        // 1. Try OAuth metadata first
         do {
-            let res: DeviationMetadataListResponse = try await request(
+            let res: MetadataResponse = try await request(
                 endpoint: "/deviation/metadata",
                 queryItems: [
                     URLQueryItem(name: "deviationids[]", value: deviationId),
@@ -137,7 +117,6 @@ class DeviantArtAPI {
             }
         } catch {}
 
-        // 2. Fallback: fetch the public deviation HTML and extract multi-image CDN URLs
         let fallbackURL = pageWebURL ?? URL(string: "https://www.deviantart.com/deviation/\(deviationId)")
         if out.count <= 1, let targetURL = fallbackURL {
             if let scraped = await scrapeDeviationImageURLs(from: targetURL) {
@@ -170,7 +149,6 @@ class DeviantArtAPI {
             .replacingOccurrences(of: "\\u002F", with: "/")
             .replacingOccurrences(of: "&amp;", with: "&")
 
-        // Match DeviantArt CDN image URLs (images-wixmp-edasta / wixmp)
         let pattern = #"https?://(?:images-wixmp-edasta\.wixmp\.com|wixmp\.com)/[^\s"'<>\\)]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>\\)]*)?"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
             return nil
@@ -185,7 +163,6 @@ class DeviantArtAPI {
         for match in matches {
             guard let r = Range(match.range, in: unescaped) else { continue }
             let raw = String(unescaped[r])
-            // Skip tiny avatars / icons
             if raw.contains("/avatars/") || raw.contains("/icons/") { continue }
             guard let url = URL(string: raw) else { continue }
 
@@ -200,7 +177,7 @@ class DeviantArtAPI {
 
     static func fetchDeviationDescription(deviationId: String, auth: AuthManager) async -> String? {
         do {
-            let res: DeviationMetadataListResponse = try await request(
+            let res: MetadataResponse = try await request(
                 endpoint: "/deviation/metadata",
                 queryItems: [
                     URLQueryItem(name: "deviationids[]", value: deviationId),
