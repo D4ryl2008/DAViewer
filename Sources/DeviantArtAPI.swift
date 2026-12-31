@@ -1,4 +1,6 @@
 import Foundation
+import WebKit
+import UIKit
 
 class DeviantArtAPI {
     static let baseURL = "https://www.deviantart.com/api/v1/oauth2"
@@ -96,9 +98,9 @@ class DeviantArtAPI {
         return try await fetchHomeFeed(auth: auth, offset: offset)
     }
 
-    static func fetchDeviationPageURLs(deviationId: String, auth: AuthManager) async -> [URL] {
+    static func fetchDeviationPageURLs(deviationId: String, pageURL: String? = nil, auth: AuthManager) async -> [URL] {
         var out: [URL] = []
-        var pageWebURL: URL?
+        var resolvedWebURL: URL? = pageURL.flatMap { URL(string: $0) }
         var sourcesUsed: [String] = []
 
         // 1. OAuth metadata
@@ -113,7 +115,7 @@ class DeviantArtAPI {
             )
             if let item = res.metadata?.first {
                 if let rawURL = item.url, let parsed = URL(string: rawURL) {
-                    pageWebURL = parsed
+                    resolvedWebURL = parsed
                 }
                 let rawPages = (item.pages ?? []) + (item.additional_images ?? [])
                 for p in rawPages {
@@ -127,32 +129,32 @@ class DeviantArtAPI {
             }
         } catch {}
 
-        // 2. HTML / embedded JSON scraping (no Bearer header on web pages)
-        let candidateURLs: [URL] = [
-            pageWebURL,
-            URL(string: "https://www.deviantart.com/deviation/\(deviationId)")
-        ].compactMap { $0 }
-
-        if out.count <= 1 {
-            for targetURL in candidateURLs {
-                if let scraped = await scrapeDeviationImageURLs(from: targetURL) {
-                    let before = out.count
-                    for u in scraped where !out.contains(u) {
-                        out.append(u)
-                    }
-                    if out.count > before {
-                        sourcesUsed.append("html(\(out.count - before))")
-                    }
-                    if out.count > 1 {
-                        break
-                    }
+        // 2. Raw HTML / embedded JSON check
+        let targetURL = resolvedWebURL ?? URL(string: "https://www.deviantart.com/deviation/\(deviationId)")
+        if out.count <= 1, let url = targetURL {
+            if let scraped = await scrapeDeviationImageURLs(from: url) {
+                let before = out.count
+                for u in scraped where !out.contains(u) {
+                    out.append(u)
+                }
+                if out.count > before {
+                    sourcesUsed.append("html(\(out.count - before))")
                 }
             }
         }
 
-        // 3. oEmbed fallback if still empty
-        if out.isEmpty, let targetURL = candidateURLs.first {
-            if let oembedURL = await fetchOEmbedImageURL(for: targetURL) {
+        // 3. JS-rendered WebView fallback for multi-slide posts
+        if out.count <= 1, let url = targetURL {
+            let rendered = await SlideWebExtractor.shared.extractSlides(from: url)
+            if rendered.count > out.count {
+                out = rendered
+                sourcesUsed.append("webview(\(rendered.count))")
+            }
+        }
+
+        // 4. oEmbed fallback if still empty
+        if out.isEmpty, let url = targetURL {
+            if let oembedURL = await fetchOEmbedImageURL(for: url) {
                 out.append(oembedURL)
                 sourcesUsed.append("oembed(1)")
             }
@@ -182,14 +184,12 @@ class DeviantArtAPI {
 
     private static func scrapeDeviationImageURLs(from pageURL: URL) async -> [URL]? {
         var req = URLRequest(url: pageURL)
-        req.timeoutInterval = 12
+        req.timeoutInterval = 10
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
             forHTTPHeaderField: "User-Agent"
         )
-        req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
 
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               let http = response as? HTTPURLResponse,
@@ -204,28 +204,9 @@ class DeviantArtAPI {
             .replacingOccurrences(of: "\\u0026", with: "&")
             .replacingOccurrences(of: "&amp;", with: "&")
 
-        // Prefer explicit slide/page arrays if present in embedded JSON
         var results: [URL] = []
         var seenExact = Set<String>()
-
-        let arrayKeys = ["pages", "slides", "additional_images", "panels", "images"]
-        for key in arrayKeys {
-            let keyPattern = #""\#(key)"\s*:\s*\[(.*?)\]"#
-            if let keyRegex = try? NSRegularExpression(pattern: keyPattern, options: [.dotMatchesLineSeparators]) {
-                let nsRange = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
-                for match in keyRegex.matches(in: unescaped, options: [], range: nsRange) {
-                    guard let r = Range(match.range(at: 1), in: unescaped) else { continue }
-                    let block = String(unescaped[r])
-                    appendMediaURLs(from: block, into: &results, seenExact: &seenExact)
-                }
-            }
-        }
-
-        // Fallback scan across the full HTML/JSON payload
-        if results.isEmpty {
-            appendMediaURLs(from: unescaped, into: &results, seenExact: &seenExact)
-        }
-
+        appendMediaURLs(from: unescaped, into: &results, seenExact: &seenExact)
         return results.isEmpty ? nil : results
     }
 
@@ -247,12 +228,8 @@ class DeviantArtAPI {
             if lower.contains("/avatars/") || lower.contains("/icons/") || lower.contains("/badges/") || lower.contains("/emojis/") {
                 continue
             }
-            guard let url = URL(string: raw) else { continue }
-
-            let exactKey = url.absoluteString
-            if seenExact.insert(exactKey).inserted {
-                results.append(url)
-            }
+            guard let url = URL(string: raw), seenExact.insert(url.absoluteString).inserted else { continue }
+            results.append(url)
         }
     }
 
@@ -415,5 +392,89 @@ class DeviantArtAPI {
         }
 
         return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+@MainActor
+private final class SlideWebExtractor: NSObject, WKNavigationDelegate {
+    static let shared = SlideWebExtractor()
+
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<[URL], Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    func extractSlides(from pageURL: URL) async -> [URL] {
+        // Cancel any in-flight extraction cleanly
+        timeoutTask?.cancel()
+        if let prev = continuation {
+            continuation = nil
+            prev.resume(returning: [])
+        }
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        wv.navigationDelegate = self
+        self.webView = wv
+
+        return await withCheckedContinuation { cont in
+            self.continuation = cont
+            wv.load(URLRequest(url: pageURL, timeoutInterval: 12))
+
+            self.timeoutTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 7_000_000_000)
+                await self.finishWithCurrentDOM()
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await finishWithCurrentDOM()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in
+            await finishWithCurrentDOM()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in
+            await finishWithCurrentDOM()
+        }
+    }
+
+    private func finishWithCurrentDOM() async {
+        guard let cont = continuation else { return }
+        continuation = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+
+        let js = """
+        (() => {
+          const imgs = Array.from(document.querySelectorAll('img'));
+          const urls = imgs
+            .map(i => i.currentSrc || i.src || '')
+            .filter(u => u && (u.includes('wixmp') || u.includes('deviantart')) && !u.includes('/avatars/') && !u.includes('/icons/'));
+          return [...new Set(urls)];
+        })();
+        """
+
+        let rawList: [String] = await withCheckedContinuation { inner in
+            webView?.evaluateJavaScript(js) { result, _ in
+                inner.resume(returning: (result as? [String]) ?? [])
+            }
+        }
+
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView = nil
+
+        let urls = rawList.compactMap { URL(string: $0) }
+        cont.resume(returning: urls)
     }
 }
