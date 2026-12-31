@@ -172,6 +172,29 @@ struct VideoDeviationPlayer: View {
     }
 }
 
+struct DeviationWebCarouselView: UIViewRepresentable {
+    let pageURL: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        webView.scrollView.isScrollEnabled = true
+        webView.isOpaque = false
+        webView.backgroundColor = .black
+        webView.scrollView.backgroundColor = .black
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        if webView.url != pageURL {
+            webView.load(URLRequest(url: pageURL))
+        }
+    }
+}
+
 // MARK: - Always-Fit Zoomable Artwork View
 final class ZoomingScrollView: UIScrollView {
     weak var artworkImageView: UIImageView?
@@ -547,6 +570,7 @@ struct FullScreenPostView: View {
 
     @State private var currentPage: Int
     @State private var extraPages: [URL] = []
+    @State private var showWebSlides = false
     @EnvironmentObject var auth: AuthManager
 
     init(
@@ -576,6 +600,13 @@ struct FullScreenPostView: View {
         return merged
     }
 
+    private var webCarouselURL: URL? {
+        if let raw = deviation.url, let u = URL(string: raw) {
+            return u
+        }
+        return URL(string: "https://www.deviantart.com/deviation/\(deviation.deviationid)")
+    }
+
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
@@ -588,7 +619,10 @@ struct FullScreenPostView: View {
                             let pages = allPages
 
                             ZStack(alignment: .topTrailing) {
-                                if pages.count > 1 {
+                                if showWebSlides, let webURL = webCarouselURL {
+                                    DeviationWebCarouselView(pageURL: webURL)
+                                        .frame(width: geo.size.width, height: mediaHeight)
+                                } else if pages.count > 1 {
                                     VStack(spacing: 8) {
                                         TabView(selection: $currentPage) {
                                             ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageURL in
@@ -598,7 +632,7 @@ struct FullScreenPostView: View {
                                                     contentMode: .fit,
                                                     allowAnimation: idx == 0 && !deviation.isPaidOrLocked,
                                                     heightHint: mediaHeight,
-                                                    enablePinchZoom: !deviation.isVideo && !deviation.isGIF
+                                                    enablePinchZoom: false
                                                 )
                                                 .frame(width: geo.size.width, height: mediaHeight)
                                                 .tag(idx)
@@ -610,7 +644,7 @@ struct FullScreenPostView: View {
                                         HStack(spacing: 6) {
                                             Image(systemName: "square.stack.fill")
                                                 .font(.caption2)
-                                            Text("Page \(currentPage + 1) of \(pages.count) • Swipe for pages • Pinch or double-tap to zoom")
+                                            Text("Page \(currentPage + 1) of \(pages.count) • Swipe for pages")
                                                 .font(.caption2)
                                         }
                                         .foregroundColor(.secondary)
@@ -634,6 +668,18 @@ struct FullScreenPostView: View {
                                     }
                                     if pages.count > 1 {
                                         MultiPageBadge(count: pages.count, compact: false)
+                                    }
+                                    Button(action: { showWebSlides.toggle() }) {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: showWebSlides ? "photo" : "safari")
+                                            Text(showWebSlides ? "Native" : "Slides")
+                                        }
+                                        .font(.caption2.bold())
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(Color.black.opacity(0.75))
+                                        .clipShape(Capsule())
                                     }
                                 }
                                 .padding(12)
@@ -708,7 +754,11 @@ struct FullScreenPostView: View {
             ViewHistoryTracker.recordView(deviationId: deviation.deviationid)
         }
         .task(id: deviation.deviationid) {
-            let fetched = await DeviantArtAPI.fetchDeviationPageURLs(deviationId: deviation.deviationid, auth: auth)
+            let fetched = await DeviantArtAPI.fetchDeviationPageURLs(
+                deviationId: deviation.deviationid,
+                pageURL: deviation.url,
+                auth: auth
+            )
             if !fetched.isEmpty {
                 extraPages = fetched
             }
@@ -891,7 +941,11 @@ struct DeviationCardView: View {
         .padding(.horizontal, 8)
         .task(id: item.deviationid) {
             async let descTask = DeviantArtAPI.fetchDeviationDescription(deviationId: item.deviationid, auth: auth)
-            async let pagesTask = DeviantArtAPI.fetchDeviationPageURLs(deviationId: item.deviationid, auth: auth)
+            async let pagesTask = DeviantArtAPI.fetchDeviationPageURLs(
+                deviationId: item.deviationid,
+                pageURL: item.url,
+                auth: auth
+            )
 
             if item.plainDescription.isEmpty && fetchedDescription == nil {
                 fetchedDescription = await descTask
