@@ -3,6 +3,7 @@ import Foundation
 class DeviantArtAPI {
     static let baseURL = "https://www.deviantart.com/api/v1/oauth2"
     private static var cachedUsername: String?
+    static var lastPageFetchDebug: String = ""
 
     private struct MetadataResponse: Decodable {
         struct Item: Decodable {
@@ -98,6 +99,7 @@ class DeviantArtAPI {
     static func fetchDeviationPageURLs(deviationId: String, auth: AuthManager) async -> [URL] {
         var out: [URL] = []
         var pageWebURL: URL?
+        var sourcesUsed: [String] = []
 
         // 1. OAuth metadata
         do {
@@ -119,26 +121,44 @@ class DeviantArtAPI {
                         out.append(u)
                     }
                 }
+                if !out.isEmpty {
+                    sourcesUsed.append("meta(\(out.count))")
+                }
             }
         } catch {}
 
-        // 2. Public HTML / embedded state scraping
-        let fallbackURL = pageWebURL ?? URL(string: "https://www.deviantart.com/deviation/\(deviationId)")
-        if out.count <= 1, let targetURL = fallbackURL {
-            if let scraped = await scrapeDeviationImageURLs(from: targetURL, auth: auth) {
-                for u in scraped where !out.contains(u) {
-                    out.append(u)
+        // 2. HTML / embedded JSON scraping (no Bearer header on web pages)
+        let candidateURLs: [URL] = [
+            pageWebURL,
+            URL(string: "https://www.deviantart.com/deviation/\(deviationId)")
+        ].compactMap { $0 }
+
+        if out.count <= 1 {
+            for targetURL in candidateURLs {
+                if let scraped = await scrapeDeviationImageURLs(from: targetURL) {
+                    let before = out.count
+                    for u in scraped where !out.contains(u) {
+                        out.append(u)
+                    }
+                    if out.count > before {
+                        sourcesUsed.append("html(\(out.count - before))")
+                    }
+                    if out.count > 1 {
+                        break
+                    }
                 }
             }
         }
 
         // 3. oEmbed fallback if still empty
-        if out.isEmpty, let targetURL = fallbackURL {
+        if out.isEmpty, let targetURL = candidateURLs.first {
             if let oembedURL = await fetchOEmbedImageURL(for: targetURL) {
                 out.append(oembedURL)
+                sourcesUsed.append("oembed(1)")
             }
         }
 
+        lastPageFetchDebug = "id=\(deviationId) total=\(out.count) [\(sourcesUsed.joined(separator: ","))]"
         return out
     }
 
@@ -160,16 +180,16 @@ class DeviantArtAPI {
         return parsed
     }
 
-    private static func scrapeDeviationImageURLs(from pageURL: URL, auth: AuthManager) async -> [URL]? {
+    private static func scrapeDeviationImageURLs(from pageURL: URL) async -> [URL]? {
         var req = URLRequest(url: pageURL)
         req.timeoutInterval = 12
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
             forHTTPHeaderField: "User-Agent"
         )
-        if let token = await auth.accessToken, !token.isEmpty {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
 
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               let http = response as? HTTPURLResponse,
@@ -184,35 +204,56 @@ class DeviantArtAPI {
             .replacingOccurrences(of: "\\u0026", with: "&")
             .replacingOccurrences(of: "&amp;", with: "&")
 
-        // Match wixmp CDNs and DeviantArt media hosts
-        let pattern = #"https?://[a-zA-Z0-9\-]*(?:wixmp|deviantart)\.[a-zA-Z0-9\.\-]+/[^\s"'<>\\)\]]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^\s"'<>\\)\]]*)?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
-            return nil
+        // Prefer explicit slide/page arrays if present in embedded JSON
+        var results: [URL] = []
+        var seenExact = Set<String>()
+
+        let arrayKeys = ["pages", "slides", "additional_images", "panels", "images"]
+        for key in arrayKeys {
+            let keyPattern = #""\#(key)"\s*:\s*\[(.*?)\]"#
+            if let keyRegex = try? NSRegularExpression(pattern: keyPattern, options: [.dotMatchesLineSeparators]) {
+                let nsRange = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
+                for match in keyRegex.matches(in: unescaped, options: [], range: nsRange) {
+                    guard let r = Range(match.range(at: 1), in: unescaped) else { continue }
+                    let block = String(unescaped[r])
+                    appendMediaURLs(from: block, into: &results, seenExact: &seenExact)
+                }
+            }
         }
 
-        let range = NSRange(unescaped.startIndex..<unescaped.endIndex, in: unescaped)
-        let matches = regex.matches(in: unescaped, options: [], range: range)
+        // Fallback scan across the full HTML/JSON payload
+        if results.isEmpty {
+            appendMediaURLs(from: unescaped, into: &results, seenExact: &seenExact)
+        }
 
-        var results: [URL] = []
-        var seenKeys = Set<String>()
+        return results.isEmpty ? nil : results
+    }
 
-        for match in matches {
-            guard let r = Range(match.range, in: unescaped) else { continue }
-            let raw = String(unescaped[r])
+    private static func appendMediaURLs(
+        from text: String,
+        into results: inout [URL],
+        seenExact: inout Set<String>
+    ) {
+        let pattern = #"https?://[a-zA-Z0-9\-]*(?:wixmp|deviantart)\.[a-zA-Z0-9\.\-]+/[^\s"'<>\\)\]]+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^\s"'<>\\)\]]*)?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
+            return
+        }
+
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        for match in regex.matches(in: text, options: [], range: range) {
+            guard let r = Range(match.range, in: text) else { continue }
+            let raw = String(text[r])
             let lower = raw.lowercased()
             if lower.contains("/avatars/") || lower.contains("/icons/") || lower.contains("/badges/") || lower.contains("/emojis/") {
                 continue
             }
             guard let url = URL(string: raw) else { continue }
 
-            // Deduplicate resized variants of the same underlying file when possible
-            let pathKey = url.path.components(separatedBy: "/v1/").first ?? url.path
-            if seenKeys.insert(pathKey).inserted {
+            let exactKey = url.absoluteString
+            if seenExact.insert(exactKey).inserted {
                 results.append(url)
             }
         }
-
-        return results.isEmpty ? nil : results
     }
 
     static func fetchDeviationDescription(deviationId: String, auth: AuthManager) async -> String? {
