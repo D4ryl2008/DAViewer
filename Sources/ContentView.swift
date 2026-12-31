@@ -386,7 +386,7 @@ struct RemoteArtworkView: View {
 
                                 if let extURL = externalPageURL {
                                     Link(destination: extURL) {
-                                        Label("Open Website", systemImage: "safari")
+                                        Label("Open on DeviantArt", systemImage: "safari")
                                             .font(.caption.bold())
                                     }
                                     .buttonStyle(.borderedProminent)
@@ -506,7 +506,8 @@ struct DeviationPagesCarousel: View {
         deviation.pageURLs
     }
 
-    private var websiteURL: URL? {
+    private var slidesWebsiteURL: URL? {
+        guard deviation.isMultiPage || pages.count > 1 else { return nil }
         if let raw = deviation.url, let u = URL(string: raw) {
             return u
         }
@@ -524,7 +525,7 @@ struct DeviationPagesCarousel: View {
                 allowAnimation: allowAnimation,
                 heightHint: heightHint,
                 enablePinchZoom: enablePinchZoom,
-                externalPageURL: websiteURL
+                externalPageURL: slidesWebsiteURL
             )
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -544,7 +545,7 @@ struct DeviationPagesCarousel: View {
                             allowAnimation: idx == 0 ? allowAnimation : false,
                             heightHint: heightHint,
                             enablePinchZoom: enablePinchZoom,
-                            externalPageURL: websiteURL
+                            externalPageURL: slidesWebsiteURL
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
@@ -622,6 +623,10 @@ struct FullScreenPostView: View {
         return merged
     }
 
+    private var hasSlides: Bool {
+        deviation.isMultiPage || allPages.count > 1
+    }
+
     private var websiteURL: URL? {
         if let raw = deviation.url, let u = URL(string: raw) {
             return u
@@ -652,7 +657,7 @@ struct FullScreenPostView: View {
                                                     allowAnimation: idx == 0 && !deviation.isPaidOrLocked,
                                                     heightHint: mediaHeight,
                                                     enablePinchZoom: false,
-                                                    externalPageURL: websiteURL
+                                                    externalPageURL: hasSlides ? websiteURL : nil
                                                 )
                                                 .frame(width: geo.size.width, height: mediaHeight)
                                                 .tag(idx)
@@ -678,7 +683,7 @@ struct FullScreenPostView: View {
                                         allowAnimation: !deviation.isPaidOrLocked,
                                         heightHint: mediaHeight,
                                         enablePinchZoom: !deviation.isVideo && !deviation.isGIF,
-                                        externalPageURL: websiteURL
+                                        externalPageURL: hasSlides ? websiteURL : nil
                                     )
                                     .frame(width: geo.size.width, height: mediaHeight)
                                 }
@@ -687,7 +692,7 @@ struct FullScreenPostView: View {
                                     if deviation.isPaidOrLocked {
                                         PaidPadlockBadge(text: deviation.lockBadgeText, compact: false)
                                     }
-                                    if deviation.isMultiPage || pages.count > 1 {
+                                    if hasSlides {
                                         MultiPageBadge(count: max(pages.count, deviation.pageURLs.count), compact: false)
                                     }
                                 }
@@ -738,20 +743,15 @@ struct FullScreenPostView: View {
                                     .font(.title3.bold())
                                     .foregroundColor(.white)
 
-                                if let extURL = websiteURL {
+                                if hasSlides, let extURL = websiteURL {
                                     Link(destination: extURL) {
-                                        Label(
-                                            (deviation.isMultiPage || allPages.count > 1)
-                                                ? "Open Slides on DeviantArt"
-                                                : "Open Post on DeviantArt",
-                                            systemImage: "safari"
-                                        )
-                                        .font(.subheadline.bold())
-                                        .foregroundColor(.black)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(Color.green)
-                                        .cornerRadius(10)
+                                        Label("Open on DeviantArt", systemImage: "safari")
+                                            .font(.subheadline.bold())
+                                            .foregroundColor(.black)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 10)
+                                            .background(Color.green)
+                                            .cornerRadius(10)
                                     }
                                 }
 
@@ -958,7 +958,7 @@ struct DeviationCardView: View {
 
                     if effectiveItem.isMultiPage, let extURL = websiteURL {
                         Link(destination: extURL) {
-                            Label("Slides", systemImage: "safari")
+                            Label("Open on DeviantArt", systemImage: "safari")
                                 .font(.caption2.bold())
                                 .foregroundColor(.green)
                         }
